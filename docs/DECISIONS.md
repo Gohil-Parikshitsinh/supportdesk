@@ -216,3 +216,108 @@ guidance in `/root/.ccr/README.md` for `docker build`. Pinning pnpm via
 installs across machines/CI) and happens to sidestep the new release-age
 policy, which is a real, generally-useful pnpm feature, not something to
 disable.
+
+<!-- Phase 3 -->
+
+## P3-001..005: Design tokens
+
+See `docs/DESIGN.md` section 3 for the accent colour, font, spacing/radius
+and status-colour decisions (kept here only by reference to avoid
+duplicating the same text in two files).
+
+## P3-006: No dashboard user accounts/SSO in Phase 3
+
+**Context**: Phase 0 only has tenant API keys (admin/widget scope), no
+user/session model.
+
+**Decision**: The dashboard's "sign-in" is pasting an admin API key, kept
+in `sessionStorage` (cleared when the tab closes) and sent as
+`Authorization: Bearer <key>` on every request; "sign out" just clears it.
+The widget separately asks for a public widget key via
+`data-key="sd_pub_..."` on its `<script>` tag -- never an admin key.
+
+**Reason**: Matches Phase 0's actual auth model exactly; building a
+user/session/SSO layer is out of scope for a frontend-only phase and
+would invent backend surface Phase 0 doesn't have.
+
+## P3-007: MSW for all pending (Phase 1/2/4/5) endpoints, real client for Phase 0's
+
+**Context**: Phase 1 (retrieval), Phase 2 (config/tools/webhooks) and
+Phase 4/5 (conversations/handoffs/usage/chat ws) are being built on other
+branches in parallel and don't exist yet on `phase-3-frontend`.
+
+**Decision**: `web/src/api/pending.ts` hand-types every pending
+request/response shape exactly as specified in the Phase 3 prompt's
+contract (never inventing extra fields). `web/src/mocks/handlers/*.ts`
+(MSW) implement each group against three demo tenants (`kapda-co`,
+`carefirst-clinic`, `quicklend`) with believable, varied data (including
+`processing`/`failed` documents, `deny`/`escalate` verdicts, failed
+webhook deliveries) so empty/loading/error states are all reachable
+without a real backend. One `VITE_USE_MOCKS` master flag plus one
+`VITE_USE_MOCKS_<GROUP>` flag per group (default: inherit the master
+flag) lets a single group flip to the real API the moment its phase
+merges, independent of the others. The chat WebSocket is mocked by a
+same-process `MockChatSocket` that implements the same tiny interface a
+real `WebSocket` wrapper would, so swapping it for a real connection
+later is a one-line change in `useChatSocket`.
+
+**Reason**: Required by the prompt; per-group flags (rather than one
+all-or-nothing flag) are what actually lets Phase 1/2 merge independently
+without blocking on Phase 4/5 still being mocked.
+
+## P3-008: Widget is vanilla TypeScript, not React
+
+**Context**: The widget must build to a single script under 60 KB
+gzipped. React + ReactDOM alone gzip to roughly that budget before any
+app code, markup or CSS is added, which leaves no room to actually stay
+under the limit with a framework-based widget.
+
+**Decision**: `widget/` has no UI framework dependency. It's hand-written
+TypeScript doing direct DOM/Shadow DOM manipulation, bundled by Vite in
+library (`iife`) mode with zero external runtime deps. The admin Chat
+playground (`web/src/pages/PlaygroundPage.tsx`) duplicates the same chat
+protocol handling in React (it has no bundle-size constraint) rather than
+trying to reuse the widget's vanilla code inside the dashboard.
+
+**Reason**: Only realistic way to hit "one script, <60 KB gzipped, chat
+bubble + panel + Shadow DOM isolation + bilingual strings" at the same
+time; confirmed in Merge notes with the actual gzipped size.
+
+## P3-009: Config version diff via the `diff` package, not a Monaco diff editor
+
+**Context**: Monaco ships a diff-editor mode, but mounting a second full
+Monaco instance just for the version-compare dialog roughly doubles the
+editor bundle weight for a feature used far less often than the main
+editor.
+
+**Decision**: `VersionDiffDialog` renders a line-level unified diff built
+with the small `diff` npm package (`diffLines`) in a plain `<pre>` with
+added/removed line backgrounds, monospace font -- no second Monaco
+instance.
+
+**Reason**: Same visual result (a readable line diff) for a fraction of
+the bundle cost; Monaco itself is still used for the one place that needs
+real editing: the main config editor.
+
+## P3-010: `/v1/handoffs` and `/v1/conversations` read models assumed from the prompt's contract only
+
+**Context**: The Phase 3 prompt's contract for Phase 4/5 lists
+`GET /v1/conversations(?status=)`, `GET /v1/conversations/{id}`,
+`POST /v1/handoffs/{id}/{claim,reply,resolve}` but doesn't fully spell out
+every field of a handoff-queue list item (e.g. whether `GET
+/v1/conversations?status=escalated` *is* the handoff queue, or whether
+there's a separate `GET /v1/handoffs` list).
+
+**Decision**: Assume `GET /v1/conversations?status=escalated` doubles as
+the handoff queue's data source (each conversation has an embedded
+`handoff: {id, reason, confidence, claimed_by, created_at} | null`), and
+that `/v1/handoffs/{id}/*` actions operate on that embedded id. Marked
+`// PENDING` at the mock/hook boundary (`web/src/mocks/handlers/handoffs.ts`,
+`web/src/hooks/useHandoffs.ts`).
+
+**Reason**: Avoids inventing a second, undocumented `GET /v1/handoffs`
+list endpoint; every escalated conversation already needs full transcript
+access from the inbox anyway (reply/resolve need the thread), so reusing
+the conversations list + an embedded handoff object is the smallest
+addition consistent with the given contract. Flagged in Merge notes so
+Phase 4/5 can confirm or correct the shape.
