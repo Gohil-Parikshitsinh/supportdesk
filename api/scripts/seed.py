@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import yaml
 
 API_BASE_URL = os.environ.get("API_BASE_URL", "http://localhost:8000")
 PLATFORM_ADMIN_TOKEN = os.environ.get("PLATFORM_ADMIN_TOKEN", "change-me-in-env")
@@ -53,7 +54,6 @@ TENANTS = [
         "host_port": 9001,
         "token_env": "KAPDA_CO_MOCK_TOKEN",
         "token_default": "kapda-dev-token",
-        "tool_to_enable": "create_refund",
     },
     {
         "name": "CareFirst Clinic",
@@ -63,7 +63,6 @@ TENANTS = [
         "host_port": 9002,
         "token_env": "CAREFIRST_CLINIC_MOCK_TOKEN",
         "token_default": "carefirst-dev-token",
-        "tool_to_enable": "create_appointment",
     },
     {
         "name": "QuickLend",
@@ -73,7 +72,6 @@ TENANTS = [
         "host_port": 9003,
         "token_env": "QUICKLEND_MOCK_TOKEN",
         "token_default": "quicklend-dev-token",
-        "tool_to_enable": "get_loan",
     },
 ]
 
@@ -121,22 +119,28 @@ def _configure_tenant(client: httpx.Client, tenant: dict, admin_key: str) -> Non
     report = import_resp.json()
     print(f"  tools imported: added={report['added']} skipped={len(report['skipped'])}")
 
-    # 2. Enable the one representative tool and give it the mock API's
-    # bearer token as its secret (this is what call_tool sends as
-    # `Authorization: Bearer <secret>`).
-    tools = client.get("/v1/tools", headers=headers).json()
-    for tool in tools:
-        if tool["name"] == tenant["tool_to_enable"]:
-            client.patch(f"/v1/tools/{tool['id']}", json={"enabled": True}, headers=headers)
-            client.put(
-                f"/v1/tools/{tool['id']}/secret", json={"value": token}, headers=headers
-            )
-            print(f"  enabled + secured tool: {tool['name']}")
-            break
-
-    # 3. Upload and activate this tenant's policy config.
+    # 2. Enable *every* tool this tenant's config names as an action --
+    # not just one representative tool (Phase 2's seed only enabled the
+    # one action each tenant's `tool_to_enable` named, which is enough to
+    # demo "a tool exists and can be called" but not enough for Phase 4's
+    # policy validator, which needs to fetch facts through other
+    # read-only tools too: e.g. Kapda's create_refund needs get_order
+    # enabled as well, to check `order_delivered`/`within_days`. See
+    # docs/DECISIONS.md P4-007). Same bearer token on every one -- all
+    # three mock APIs accept one shared token for every endpoint.
     yaml_path = SEED_CONFIGS_DIR / f"{tenant['slug']}.yaml"
     yaml_text = yaml_path.read_text()
+    config_actions = set(yaml.safe_load(yaml_text).get("actions", {}).keys())
+
+    tools = client.get("/v1/tools", headers=headers).json()
+    for tool in tools:
+        if tool["name"] not in config_actions:
+            continue
+        client.patch(f"/v1/tools/{tool['id']}", json={"enabled": True}, headers=headers)
+        client.put(f"/v1/tools/{tool['id']}/secret", json={"value": token}, headers=headers)
+        print(f"  enabled + secured tool: {tool['name']}")
+
+    # 3. Upload and activate this tenant's policy config.
     config_resp = client.post("/v1/config", json={"yaml_text": yaml_text}, headers=headers)
     config_resp.raise_for_status()
     version = config_resp.json()["version"]

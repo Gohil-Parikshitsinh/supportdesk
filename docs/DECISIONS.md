@@ -801,3 +801,27 @@ currently no newer combination of the two packages that resolves at all,
 so this is the only available pairing that supports Postgres
 checkpointing (the prompt's fixed choice) rather than the in-memory
 `MemorySaver`.
+
+## P4-007: `seed.py` now enables every tool a tenant's config names, not just one
+
+**Context**: Phase 2's `api/scripts/seed.py` enabled exactly one
+representative tool per demo tenant (`tool_to_enable`), enough to prove
+"a tool import + enable + secret flow works end to end" at the time. The
+Phase 4 policy validator's `requires` checks need to fetch facts through
+*other*, read-only tools too (Kapda's `create_refund` needs `get_order`
+enabled to check `order_delivered`/`within_days`; CareFirst's
+`update_appointment`/`cancel_appointment` need `list_appointments`;
+QuickLend's `request_kyc_reupload_link` needs `get_loan` -- see
+`app/agent/facts.py`). With only one tool enabled per tenant, a real
+`make up && make seed` demo would hit "no input schema known for
+get_order" (an automatic escalate) on every refund attempt.
+
+**Decision**: `_configure_tenant()` now reads each tenant's own
+`seed/configs/<slug>.yaml`, collects every key under `actions:`, and
+enables + secures every imported tool whose name is in that set (instead
+of one hardcoded name). Same mock-API bearer token on every tool (every
+endpoint on a given mock API accepts the one token).
+
+**Reason**: Minimal, config-driven fix -- adding a new action to a
+tenant's YAML automatically gets its tool enabled by the next `make
+seed`, rather than needing a second hardcoded seed.py change to match.
