@@ -1,7 +1,11 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agent.checkpointer import ensure_checkpointer_schema
 from app.core.config import get_settings
 from app.core.errors import (
     AppError,
@@ -25,10 +29,28 @@ from app.routers import (
 
 settings = get_settings()
 
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Runs once, before this process ever accepts a request -- not
+    # lazily on first chat turn. `AsyncPostgresSaver.setup()` runs a
+    # `CREATE INDEX CONCURRENTLY`, which waits for every *other*
+    # already-open transaction in the database to finish; running it
+    # from inside a request would wait on that same request's own
+    # still-open `get_db()` transaction, deadlocking forever. See
+    # docs/DECISIONS.md P4-003/P4-009. `tests/conftest.py`'s `client`
+    # fixture builds the ASGI app without running this lifespan, so
+    # tests still rely on the lazy call in `checkpointer_for_turn()` --
+    # idempotent either way (`_schema_ready` is checked first).
+    await ensure_checkpointer_schema()
+    yield
+
+
 app = FastAPI(
     title="SupportDesk API",
     version="0.1.0",
     description="Multi-tenant AI customer-support agent SaaS -- Phase 0 (Foundation).",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(

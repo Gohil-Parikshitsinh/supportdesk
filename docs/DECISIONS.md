@@ -825,3 +825,68 @@ endpoint on a given mock API accepts the one token).
 **Reason**: Minimal, config-driven fix -- adding a new action to a
 tenant's YAML automatically gets its tool enabled by the next `make
 seed`, rather than needing a second hardcoded seed.py change to match.
+
+## P4-008: `worker` Compose service never actually got `RETRIEVAL_FAKE_PROVIDERS`
+
+**Context**: D-009 made the worker's real ingestion task honor
+`RETRIEVAL_FAKE_PROVIDERS` (falling back to `FakeEmbeddingProvider`/
+`FakeReranker`), but `docker-compose.yml`'s `worker` service never had
+that environment variable passed through from `.env` -- only the `api`
+service did. Found running the real end-to-end check (`docker compose
+down -v && make up && make seed`): every uploaded document stayed stuck
+at `status=uploaded`, the worker log showing retries against
+`huggingface.co` (unreachable in this sandbox, same as every other
+BAAI/bge-m3 case -- P1-001).
+
+**Decision**: Added `RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}`
+to the `worker` service's environment, matching `api`'s. Re-ran `make up
+&& make seed` after: all four seeded documents per tenant reached
+`status=ready`, `/v1/retrieval/search` returned real cited chunks, and a
+real chat turn through the playground got a cited answer end to end.
+
+**Reason**: Minimal, one-line fix to existing Phase 1 wiring (the code
+path and the flag already existed; only the Compose passthrough was
+missing) -- not a new mechanism, and doesn't change the default
+(`RETRIEVAL_FAKE_PROVIDERS` unset still means `false`, i.e. the real
+models, for any real deployment that *can* reach Hugging Face).
+
+## P4-009: Checkpoint schema setup moved to app startup, not lazily inside a request
+
+**Context**: `ensure_checkpointer_schema()` was originally called lazily,
+inside `checkpointer_for_turn()`, the first time any turn ran --
+documented as deliberate in P4-003 so it would also work under
+`tests/conftest.py`'s `client` fixture (which builds the ASGI app
+without running its lifespan). Running the real stack for real
+(`docker compose down -v && make up && make seed`, then a real chat
+turn) reproduced a genuine self-deadlock on the very first turn:
+`AsyncPostgresSaver.setup()` issues `CREATE INDEX CONCURRENTLY IF NOT
+EXISTS checkpoint_blobs_thread_id_idx ...`, which -- per Postgres's own
+concurrent-index-build protocol -- waits for *every other currently-open
+transaction in the database* to finish, not just ones touching that
+table. `run_turn`'s own request already has an open transaction on the
+very same database (`get_db()`'s session, still uncommitted because the
+request hasn't returned yet) by the time it reaches
+`checkpointer_for_turn()`; the DDL therefore waits on its own caller's
+transaction forever. Confirmed directly via `pg_stat_activity`: the
+request's own session sat `idle in transaction` while a second
+connection's `CREATE INDEX CONCURRENTLY` sat `active`/`Lock`/`virtualxid`
+against it, for several minutes, never resolving on its own.
+
+**Decision**: Added a FastAPI startup hook (`app/main.py`) that calls
+`ensure_checkpointer_schema()` once, before the process accepts any
+request at all -- at that point there is no other open transaction to
+wait on. The lazy call inside `checkpointer_for_turn()` stays as a
+fallback (idempotent -- `_schema_ready` is checked first) for the test
+suite's `client` fixture, which never runs the app's lifespan; this
+never raced in practice across the full pytest run (185/185, including
+every scenario/WS test that exercises `run_turn` for real), likely
+because `TRUNCATE ... CASCADE` in `_clean_database` and the test
+session's own short-lived connections never leave a long-idle open
+transaction at the moment the first turn runs. Re-ran the full
+`docker compose down -v && make up && make seed` and a real chat turn
+after the fix: the chat turn returned in well under a second.
+
+**Reason**: The one-time schema setup belongs at process start, not on
+a code path that can race against the very request triggering it --
+this is a correctness fix (eliminates a real deadlock on every fresh
+container's first turn), not a workaround.

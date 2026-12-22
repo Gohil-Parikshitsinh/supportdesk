@@ -78,6 +78,13 @@ services:
       # here); heavy ML deps (torch, sentence-transformers) live only in
       # this image, never api's -- see docs/DECISIONS.md P1-002.
       STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      # Phase 4 fix: D-009 made the worker's real ingestion task honor
+      # this flag too (fakes override when true), but this service never
+      # actually had the env var wired through from .env -- found while
+      # running the full `make up && make seed` end-to-end check for
+      # real (ingestion silently hung retrying huggingface.co). Minimal
+      # fix to the existing Phase 1 wiring, not a new mechanism.
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
     volumes:
       - documents_data:/data/documents
     depends_on:
