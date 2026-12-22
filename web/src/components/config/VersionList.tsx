@@ -2,6 +2,7 @@ import { CheckCircle2Icon, HistoryIcon } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { formatRelativeTime } from '@/lib/format'
 
 import type { ConfigVersion } from '@/api/pending'
 
@@ -29,7 +30,9 @@ export function VersionList({ versions, activeVersion, onView, onActivate }: Ver
                 )}
               </div>
               <p className="text-muted-foreground truncate text-xs">{version.note ?? 'No note'}</p>
-              <p className="text-muted-foreground text-xs">{new Date(version.created_at).toLocaleString()}</p>
+              <p className="text-muted-foreground text-xs" title={new Date(version.created_at).toLocaleString()}>
+                {formatRelativeTime(version.created_at)}
+              </p>
             </div>
             <div className="flex shrink-0 gap-1.5">
               <Button variant="outline" size="sm" onClick={() => onView(version)}>

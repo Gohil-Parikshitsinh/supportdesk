@@ -11,7 +11,7 @@ export function NotFoundPage() {
         The page you're looking for doesn't exist or may have moved.
       </p>
       <Button asChild>
-        <Link to="/">Back to Overview</Link>
+        <Link to="/overview">Back to Overview</Link>
       </Button>
     </div>
   )

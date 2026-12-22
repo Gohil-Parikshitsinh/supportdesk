@@ -6,6 +6,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ErrorState } from '@/components/common/ErrorState'
 import { PageHeader } from '@/components/common/PageHeader'
+import { formatRelativeTime } from '@/lib/format'
 import { CreateWebhookDialog } from '@/components/webhooks/CreateWebhookDialog'
 import { SecretOnceDialog } from '@/components/webhooks/SecretOnceDialog'
 import { Badge } from '@/components/ui/badge'
@@ -58,7 +59,7 @@ function DeliveriesLog({ webhookId }: { webhookId: string }) {
             <TableCell className="max-w-56 truncate text-xs" title={delivery.last_error ?? undefined}>
               {delivery.last_error ?? '--'}
             </TableCell>
-            <TableCell className="text-xs">{new Date(delivery.created_at).toLocaleString()}</TableCell>
+            <TableCell className="text-xs" title={new Date(delivery.created_at).toLocaleString()}>{formatRelativeTime(delivery.created_at)}</TableCell>
           </TableRow>
         ))}
       </TableBody>

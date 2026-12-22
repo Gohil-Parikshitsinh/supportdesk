@@ -10,6 +10,7 @@ import { SegmentedControl } from '@/components/common/SegmentedControl'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useConversations } from '@/hooks/useConversations'
+import { formatRelativeTime } from '@/lib/format'
 
 import type { ConversationStatus } from '@/api/pending'
 
@@ -60,17 +61,21 @@ export function ConversationsPage() {
                 <li key={conversation.id}>
                   <Link
                     to={`/conversations/${conversation.id}`}
-                    className="hover:bg-accent/40 flex items-center justify-between gap-4 rounded-md px-2 py-3"
+                    className="hover:bg-accent/40 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md px-2 py-3"
                   >
-                    <div className="min-w-0">
-                      <p className="font-medium">{conversation.customer_label}</p>
+                    <div className="min-w-0 flex-1 basis-48">
+                      <p className="truncate font-medium">{conversation.customer_label}</p>
                       <p className="text-muted-foreground truncate text-sm">{conversation.last_message_preview}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <Badge variant={STATUS_VARIANT[conversation.status]}>{conversation.status}</Badge>
                       {conversation.last_message_at && (
-                        <time className="text-muted-foreground text-xs">
-                          {new Date(conversation.last_message_at).toLocaleString()}
+                        <time
+                          dateTime={conversation.last_message_at}
+                          title={new Date(conversation.last_message_at).toLocaleString()}
+                          className="text-muted-foreground text-xs whitespace-nowrap"
+                        >
+                          {formatRelativeTime(conversation.last_message_at)}
                         </time>
                       )}
                     </div>
