@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     chat_ws_heartbeat_seconds: float = 20.0
 
     # --- Phase 5: guardrails and handoff ---
+    # "production" (default) selects ProductionGuardrails/
+    # ProductionHandoffService/LangfuseTracer; "basic" selects Phase 4's
+    # BasicGuardrails/DbHandoffService/LogTracer -- see
+    # app/contracts/registry.py.
+    guardrails_impl: str = "production"
+    handoff_service_impl: str = "production"
+    tracer_impl: str = "production"
     # "presidio" (spaCy NLP + Presidio analyzer/anonymizer, plus the
     # custom India recognizers) or "regex" (the Phase 4 BasicGuardrails
     # patterns, extended -- forced automatically if the spaCy model
