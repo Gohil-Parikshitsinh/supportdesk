@@ -53,8 +53,20 @@ dc exec -T postgres psql -U "${POSTGRES_SUPERUSER}" -d postgres -v ON_ERROR_STOP
 dc exec -T postgres dropdb -U "${POSTGRES_SUPERUSER}" --if-exists "${TARGET_DB}"
 dc exec -T postgres createdb -U "${POSTGRES_SUPERUSER}" -O "${POSTGRES_OWNER_USER:-supportdesk_owner}" "${TARGET_DB}"
 
+# pgvector's extension can only be created by a superuser (infra/postgres/
+# init.sql's own comment on D-004/the owner role's limits says as much) --
+# a fresh scratch database never has it yet, so create it explicitly
+# before pg_restore gets to the dump's own `CREATE EXTENSION`/`chunks`
+# statements. Found by actually running a restore into a scratch
+# database and hitting "permission denied to create extension" (passing
+# `pg_restore --role=...` runs *every* restored statement, including that
+# one, as the less-privileged owner role -- not just object ownership as
+# the flag's name suggests).
+dc exec -T postgres psql -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" -v ON_ERROR_STOP=1 -c \
+    "CREATE EXTENSION IF NOT EXISTS vector;"
+
 log "Restoring ${DUMP_BASENAME} into '${TARGET_DB}'..."
-dc exec -T postgres pg_restore -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" --no-owner --role="${POSTGRES_OWNER_USER:-supportdesk_owner}" "${CONTAINER_PATH}"
+dc exec -T postgres pg_restore -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" --no-owner "${CONTAINER_PATH}"
 
 dc exec -T postgres rm -f "${CONTAINER_PATH}"
 log "Restore of '${TARGET_DB}' from ${DUMP_BASENAME} complete."
