@@ -23,3 +23,8 @@ class Tool(TenantOwnedMixin, Base):
     base_url: Mapped[str] = mapped_column(nullable=False)
     secret_ref: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    # Set by POST /v1/tools/import to the spec source (its URL, or
+    # "inline" for a pasted spec) so a later re-import can tell which
+    # existing tools came from the same spec, to compute the "removed"
+    # set without deleting any row (see app/services/tools/openapi_import.py).
+    source_url: Mapped[str | None] = mapped_column(Text)
