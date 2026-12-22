@@ -1,4 +1,4 @@
-.PHONY: up down migrate test lint typecheck gen-api seed logs
+.PHONY: up down migrate test lint typecheck gen-api seed logs eval-retrieval
 
 up:
 	docker compose up -d --build
@@ -32,3 +32,7 @@ seed:
 
 logs:
 	docker compose logs -f
+
+# --- Phase 1 ---
+eval-retrieval:
+	cd api && uv run python ../eval/retrieval/run_eval.py

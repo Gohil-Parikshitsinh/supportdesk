@@ -40,6 +40,20 @@ class Settings(BaseSettings):
         "quicklend-mock",
     ]
 
+    # --- Phase 1: retrieval ---
+    # Base directory for the local-disk Storage implementation (a Docker
+    # volume in docker-compose/production; see docs/DECISIONS.md P1-002
+    # for why documents never go into Postgres).
+    storage_dir: str = "/data/documents"
+    # True selects FakeEmbeddingProvider/FakeReranker for the
+    # /v1/retrieval/search endpoint (this sandbox's api/.env and CI);
+    # false selects the Celery-RPC WorkerEmbeddingProvider/WorkerReranker
+    # (docker-compose/production default). See docs/DECISIONS.md P1-001/002.
+    retrieval_fake_providers: bool = False
+    # Timeout for the blocking Celery round trip in WorkerEmbeddingProvider
+    # / WorkerReranker.
+    retrieval_worker_rpc_timeout_seconds: float = 30.0
+
 
 @lru_cache
 def get_settings() -> Settings:

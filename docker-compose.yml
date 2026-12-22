@@ -38,8 +38,14 @@ services:
       PLATFORM_ADMIN_TOKEN: ${PLATFORM_ADMIN_TOKEN:-change-me-in-env}
       SECRETS_KEY: ${SECRETS_KEY:-UM61RW4rj7JYpfvIHWl7XFaRcQBhRDVkufTE6MYbMq8=}
       ENV: development
+      # Phase 1: local-disk document storage + retrieval provider selection.
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
     ports:
       - "8000:8000"
+    volumes:
+      # Phase 1: shared with worker so both can read/write uploaded files.
+      - documents_data:/data/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -63,6 +69,12 @@ services:
       REDIS_URL: redis://redis:6379/0
       SECRETS_KEY: ${SECRETS_KEY:-UM61RW4rj7JYpfvIHWl7XFaRcQBhRDVkufTE6MYbMq8=}
       ENV: development
+      # Phase 1: local-disk document storage (parsing/embedding reads
+      # here); heavy ML deps (torch, sentence-transformers) live only in
+      # this image, never api's -- see docs/DECISIONS.md P1-002.
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+    volumes:
+      - documents_data:/data/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,3 +153,4 @@ services:
 
 volumes:
   postgres_data:
+  documents_data:  # Phase 1: uploaded documents (Storage interface, local-disk impl)
