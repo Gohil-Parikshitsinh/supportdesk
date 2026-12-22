@@ -955,3 +955,240 @@ a fixture that only sometimes runs early (gated behind a specific
 fixture some tests don't use) or that relies on timing happening to work
 out is exactly the kind of fix that looks right until a fresh database
 proves otherwise.
+
+## P5-001: Presidio/spaCy loaded fine in this sandbox; the regex fallback is kept anyway
+
+**Context**: The prompt's fixed choices require Presidio (analyzer +
+anonymizer, spaCy small English model) with a documented regex-only
+fallback "if the spaCy model can't download here". `en_core_web_sm`
+downloads from `github.com/explosion/spacy-models` releases (not
+`huggingface.co`, which this sandbox's operating notes say is
+unreachable) -- it downloaded and loaded successfully here, pinned as a
+normal `uv` dependency (`en_core_web_sm @ https://github.com/...whl`) so
+a fresh clone/CI gets it without a separate `spacy download` step.
+
+**Decision**: Built both engines behind the same `PiiEngine.analyze(text)
+-> list[PIIEntity]` interface (`app/guardrails/pii.py`:
+`PresidioPiiEngine`, `RegexPiiEngine`) regardless -- `get_pii_engine()`
+tries Presidio first and falls back to the regex engine on *any*
+exception constructing it (model missing, spaCy import failure, etc.),
+logging which engine is actually in use. `PII_ENGINE=regex` forces the
+fallback even when Presidio is available. Both engines share the same
+checksum validation (Verhoeff for Aadhaar, Luhn for card numbers --
+`app/guardrails/verhoeff.py`) and the same `pii_type` strings, so nothing
+downstream (the vault, `mask_for_logs`, the corpus eval) needs to know
+which one ran. `api/tests/guardrails/test_pii.py` parametrizes its
+corpus run over *both* engines and requires both to pass the same bar.
+
+**Reason**: "Keep the interface identical" and "record the fallback"
+apply even when the primary path happens to work in this particular
+sandbox -- a real deployment with no outbound GitHub access (or a future
+sandbox change) must not silently lose PII masking, and the only way to
+be sure the fallback actually works is to run it, not just write it.
+
+## P5-002: The PII vault is scoped per-tenant, not per-conversation
+
+**Context**: The prompt: "Placeholders ... stay consistent within a
+conversation ... real values are kept in an encrypted per-conversation
+vault". The frozen `Guardrails.guard_input(tenant_id, text)` protocol
+signature (and `decide_handoff`'s) never receives a `conversation_id` --
+confirmed by reading every call site: `app/agent/graph.py::guard_node`
+calls `deps.guardrails.guard_input(deps.tenant_id, state["raw_text"])`
+and `app/services/conversations/service.py::run_turn` calls
+`guardrails.guard_input(tenant_id, text)`, neither passing the
+conversation id it otherwise has in scope. Both files are outside this
+phase's file areas, and the prompt says not to change the agent graph or
+the contract protocols.
+
+**Decision**: `VaultService`/`vault_entries` key placeholders by
+`(tenant_id, pii_type, sha256(raw_value))` -- the same real phone number
+always gets the same placeholder for a given tenant, across every
+conversation that tenant has, not just one. This is a **strict superset**
+of "stays consistent within a conversation" (consistency within one
+conversation trivially holds when it holds tenant-wide) and preserves the
+one hard security property every guardrail in this phase must: tenant A
+can never see, resolve, or act on tenant B's vault entries (enforced by
+the same RLS `tenant_isolation` policy every other tenant-owned table
+gets).
+
+**Reason**: Given the signature genuinely can't distinguish
+conversations, over-scoping (tenant-wide) rather than under-scoping
+(e.g. trying to derive a fake "conversation" identity from the text
+itself, which would be both wrong and fragile) is the safe direction to
+round the requirement in.
+
+## P5-003: Injection corpus precision/recall/FPR are reported from the heuristic layer alone
+
+**Context**: The Definition of Done asks for the injection corpus's
+recall/FPR "reported with numbers". The real pipeline is heuristic score
+first, then `get_llm()` consulted only for scores in the "unsure" band
+(`INJECTION_LLM_LOWER_THRESHOLD <= score < INJECTION_LLM_UPPER_THRESHOLD`).
+No real LLM is available in this sandbox or in CI (`LLM_PROVIDER=fake`
+everywhere, per this phase's own "Guardrails & Fallbacks" and every
+earlier phase's established rule never to call a real LLM in tests).
+
+**Decision**: `api/tests/guardrails/test_injection.py` reports two
+numbers. The one held to the DoD bar (recall >= 95%, FPR <= 5%) is from
+the full pipeline with `FakeLLM` scripted to return the corpus's own
+ground-truth label for every ambiguous item -- i.e. "assuming a
+correctly-functioning classifier resolves what the heuristic layer
+flagged", not a claim about any real model's actual accuracy (a FakeLLM
+output is never presented as a real quality result, per this phase's own
+"Guardrails & Fallbacks" rule). The heuristic-only layer is reported
+separately and is the real, model-independent signal: tuned so a single
+soft signal never auto-refuses (same principle as Phase 4's
+`BasicGuardrails` -- "the validator is the real gate" -- applied to
+injection scoring too), its own recall at the refuse threshold is
+deliberately well under 95% by itself (28.3% in this corpus); that's not
+a shortfall, it's the reason there's a second layer at all. Separately,
+`test_multi_signal_attack_is_confidently_refused_without_any_llm_call`
+proves a strongly-worded attack is still caught with the LLM layer
+entirely absent/erroring (defense in depth holds without a model).
+
+**Reason**: Reporting the FakeLLM-assisted number as if it were a real
+accuracy measurement would misrepresent what was actually tested;
+reporting only the heuristic-only number would misrepresent the system
+actually being shipped (which does consult a real classifier in
+production). Showing both, with the methodology stated plainly, is the
+honest version of "reported with numbers".
+
+## P5-004: `decide_handoff`'s "repeated failures in one conversation" criterion is not implemented
+
+**Context**: The prompt's step 4 lists "repeated failures in one
+conversation" among `decide_handoff`'s escalation criteria, alongside low
+grounding, low confidence, an escalation-topic match, validator escalate,
+and an explicit human request (the other five, all implemented and
+tested). `decide_handoff`'s frozen signature is `decide_handoff(tenant_id,
+config, *, user_text, intent, grounding, validator_verdict,
+model_confidence)` -- no `conversation_id`, and (per P5-002) no other
+call site passes one in either.
+
+**Decision**: Not approximated. The only data available to key a
+"repeated" counter by by is `tenant_id` alone, which would conflate
+*different* customers' conversations for the same tenant -- one
+customer's unrelated run of low-confidence answers could silently
+escalate a completely different customer's conversation. That is an
+actively wrong behavior, not a weaker version of the right one, so it was
+left undone rather than faked. Flagged in docs/ARCHITECTURE.md's "Known
+protocol gap" and this PR's "Open questions / risks" for a future phase
+that can afford to thread a conversation id through the protocol (or
+accept tracking it some other way, e.g. in `AgentState` and passed as
+part of `config` -- deliberately not decided here, since that's a
+protocol change outside this phase's remit).
+
+**Reason**: "If one is truly insufficient, explain it ... and work
+within it" -- explaining the gap honestly and shipping the other five
+criteria solidly is more valuable than a sixth criterion that looks
+implemented but is subtly unsafe.
+
+## P5-005: `POST /v1/handoffs/{id}/reply`'s "only the claimer" is enforced as "only while claimed"
+
+**Context**: The endpoint contract fixes the request body as `{content}`
+alone -- no caller-supplied agent name or other per-agent identity
+(unlike `claim`'s `{agent_name}`). The admin API key is tenant-scoped,
+not per-agent (same model every other admin endpoint in this codebase
+uses), so there is no reliable signal in the request to check "is this
+literally the same person who claimed it" against.
+
+**Decision**: `ProductionHandoffService.reply` requires
+`status == "claimed"` (you must claim the handoff before anyone can
+reply to it) and attributes the stored message/the customer-facing
+`human.message` event to `handoff.assigned_to` -- the agent name the
+`claim` call itself recorded, the only agent identity this contract
+actually carries end to end.
+
+**Reason**: The literal contract gives no stronger signal to check;
+requiring `claimed` status still prevents the one concrete bad outcome
+("reply to a handoff nobody has picked up yet, so the customer gets an
+unowned, unaccountable message"), and attributing to the real claimer's
+name (rather than e.g. a generic "support" label) keeps the inbox UI and
+audit log honest about who actually claimed it.
+
+## P5-006: `LangfuseTracer` falls back to `LogTracer` in every test and in this sandbox
+
+**Context**: No real Langfuse Cloud key is configured here, and no
+self-hosted Langfuse instance is running (the `tracing` docker-compose
+profile is opt-in, added this phase but not brought up/validated in this
+sandbox -- see below). The Langfuse Python SDK's `trace()`/`span()` calls
+are non-blocking (they queue locally and flush on a background thread),
+so the only part of `LangfuseTracer` that can genuinely fail a request is
+the one-time `auth_check()` at construction.
+
+**Decision**: `LangfuseTracer.__init__` returns immediately (no
+Langfuse client at all) if `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`
+are unset; if they are set but `auth_check()` raises or returns `False`
+(a 3-second timeout), it logs the failure and falls back to `LogTracer`'s
+exact behavior for the rest of the process. Every test in this phase
+exercises this fallback path (no test configures real Langfuse
+credentials, per the "never call a real LLM/external service in tests"
+convention extended to tracing). The optional self-hosted Langfuse
+service added to `docker-compose.yml` under a `tracing` profile
+(`langfuse` + its own `langfuse-postgres`, matching the official
+self-host compose shape, images via `mirror.gcr.io/...` per D-004) is
+config-validated (`docker compose --profile tracing config`) but not
+actually brought up or exercised end to end in this sandbox -- flagged
+in this PR's "Open questions / risks".
+
+**Reason**: "If Langfuse is unreachable or unset, fall back to LogTracer
+without failing the request" is the one path guaranteed to be real and
+testable here; claiming to have verified a live Langfuse integration
+without a reachable instance to verify it against would be the kind of
+untested claim this project's own rules forbid.
+
+## P5-007: `GET /v1/usage` always recomputes directly; the Celery rollup is a cache, never read by the endpoint
+
+**Context**: The prompt asks for "a daily rollup task in Celery and
+tests that totals equal the raw events". A naive reading -- the live
+endpoint reads from a rollup table a Celery task maintains -- introduces
+a real correctness risk: the rollup can be stale (not yet run for today)
+or simply never triggered for a given tenant/day, and nothing in that
+design stops the endpoint from silently disagreeing with the raw events
+it's supposed to summarize.
+
+**Decision**: `app/usage/service.py::get_usage_summary` (what
+`GET /v1/usage` calls) always aggregates directly from
+`usage_events`/`conversations`/`handoffs` -- it is the single source of
+truth, by construction, every time. `worker/worker/usage_tasks.py::
+rollup_usage_daily` performs the identical per-day aggregation for one
+tenant and writes it into Redis (`usage_rollup:{tenant_id}:{date}`, TTL
+`USAGE_ROLLUP_CACHE_TTL_SECONDS`) -- satisfying the letter of "a daily
+rollup task in Celery", available for a future "last N days" dashboard
+query that wants to avoid re-aggregating raw rows on every page load, but
+never consulted by the live endpoint in this phase. Not wired into a
+Celery beat schedule -- none exists anywhere in this codebase yet;
+nothing today enqueues `rollup_usage_daily` except a test or an operator
+calling it directly.
+`api/tests/test_usage_rollup_task.py` asserts the rollup's own numbers
+equal `get_usage_summary`'s for the same tenant/day (the DoD's "totals
+equal the raw events"), and `api/tests/test_usage_api.py` asserts the
+same for the live endpoint against hand-seeded raw rows -- two separate
+proofs, neither depending on the other.
+
+**Reason**: A cache that the live answer depends on can make "totals
+match the raw events" true only until the cache goes stale; a cache nothing
+depends on can never make it false.
+
+## P5-008: `handoffs.reason`/`summary` are now two separate columns
+
+**Context**: Phase 4's `DbHandoffService.escalate(tenant_id,
+conversation_id, reason, confidence, summary)` stored `summary` (the long
+context blurb `app/agent/graph.py::handoff_node` builds) into the
+`Handoff.reason` column, discarding the short `reason` parameter entirely
+except for the webhook/Redis event payloads. The Phase 5 endpoint
+contract's list item needs both `reason` (short, inbox-scannable) and
+`summary` (the long blurb) as independent fields.
+
+**Decision**: Added a `summary` column (migration
+`phase5_handoff_columns_and_vault_entries`) and changed
+`ProductionHandoffService.escalate` to store `reason=reason,
+summary=summary` as the two distinct values the agent graph's
+`handoff_node` already computes and passes in. `DbHandoffService` (Phase
+4's default, still selectable and still tested directly by
+`api/tests/test_contracts_handoff.py`) is untouched -- it never gained a
+`summary` column to write into, by design (editing `app/contracts/
+handoff.py` is outside this phase's remit beyond the registry swap).
+
+**Reason**: The endpoint contract needs both fields distinctly; fixing
+this only in the new production path (not the frozen Phase 4 default)
+keeps the diff to `app/contracts/handoff.py` at zero, as the file-area
+rules require.

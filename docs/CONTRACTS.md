@@ -333,3 +333,120 @@ assistant reply before the agent graph ever runs, and
 list/detail screens and the chat playground/widget to the real API;
 `/v1/handoffs/{id}/{claim,reply,resolve}` stay MSW-mocked (no real
 endpoint exists yet -- Phase 5).
+
+## Phase 5: Guardrails and handoff
+
+### Registry defaults (`api/app/contracts/registry.py`)
+
+`get_guardrails()`/`get_handoff_service()`/`get_tracer()` now default to
+the production implementations below (selectable back to Phase 4's
+`Basic*`/`Db*`/`Log*` via `GUARDRAILS_IMPL`/`HANDOFF_SERVICE_IMPL`/
+`TRACER_IMPL=basic`). `app/agent/graph.py` is unchanged; every call site
+still only ever calls these three functions (plus `get_llm()`).
+
+### Guardrails (`api/app/guardrails/`)
+
+`ProductionGuardrails` implements the unchanged `Guardrails` protocol:
+
+- `guard_input`: Presidio (spaCy `en_core_web_sm` NLP) + custom India
+  recognizers (PAN, Aadhaar w/ Verhoeff, Indian mobile numbers, IFSC, UPI
+  IDs) plus the built-in Luhn-validated `CREDIT_CARD`/`EMAIL_ADDRESS`/
+  `PERSON` recognizers, with a regex-only fallback (`RegexPiiEngine`,
+  same checksum validation, no spaCy/Presidio dependency) if the model
+  can't load (`PII_ENGINE=regex` forces it; auto-fallback is logged).
+  Every detected span is replaced by a stable `<TYPE_N>` placeholder (the
+  vault below), then layered prompt-injection scoring runs (heuristic
+  categories -- instruction override, role play, system-prompt
+  extraction, encoded payloads, tool coercion, each in English/Hindi/
+  Hinglish -- plus `get_llm()` consulted only when the heuristic score
+  falls in `INJECTION_LLM_LOWER_THRESHOLD <= score <
+  INJECTION_LLM_UPPER_THRESHOLD`, i.e. "ambiguous"); `score >=
+  INJECTION_REFUSE_THRESHOLD` (default 0.6) -> `verdict="refuse"`.
+- `check_grounding`: an LLM judge (`GroundingJudge`, `get_llm()`,
+  `[[GROUND]]`-tagged prompt) classifies each sentence of the answer as a
+  factual claim or not, and whether a factual claim carries a valid
+  citation marker; falls back to Phase 4's citation-marker regex if the
+  judge's structured output is missing/malformed or the call fails.
+  `GROUNDING_SUPPORT_THRESHOLD` (default 0.6) gates `supported`.
+- `decide_handoff`: low grounding, low confidence, an `escalation.topics`
+  keyword match, `validator_verdict == "escalate"`, and
+  `intent == "human_requested"` -- same five criteria `BasicGuardrails`
+  already checked (same `_CONFIG`/test matrix in
+  `api/tests/test_production_guardrails.py`). "Repeated failures in one
+  conversation" (the prompt's sixth criterion) is **not** implemented --
+  see docs/DECISIONS.md P5-004: neither `decide_handoff` nor `guard_input`
+  receives a `conversation_id`, so there is no correct way to key a
+  per-conversation counter without changing a frozen file.
+- `mask_for_logs`: same masking pipeline, but a non-reversible `<TYPE>`
+  placeholder (no vault round trip -- the `Tracer` protocol's `mask`
+  callable is sync and carries no tenant context).
+
+**Vault** (`api/app/guardrails/vault.py`, `VaultService`, table
+`vault_entries`): `get_or_create_placeholder(tenant_id, pii_type,
+raw_value) -> "<TYPE_N>"` (Fernet-encrypted at rest, looked up by
+`sha256(raw_value)`, RLS-scoped like every tenant-owned table) and
+`resolve(tenant_id, placeholder) -> raw_value | None`. Scoped per-tenant,
+not per-conversation (the "known protocol gap" above) -- a strict
+superset of "stays consistent within a conversation". `resolve()` is not
+currently called from the live agent turn (would need changes to
+`app/agent/integrations.py::call_tool`, outside this phase's file areas).
+
+### Handoff (`api/app/handoff/service.py`)
+
+`ProductionHandoffService` implements `HandoffService.escalate`/
+`is_bot_paused` (unchanged signatures) plus a router-facing surface
+(`list_handoffs`/`claim`/`reply`/`resolve`, not part of the frozen
+protocol):
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| GET | `/v1/handoffs?status=open\|claimed\|resolved&cursor=&limit=` | scope `admin` | `{items: [{id, conversation_id, reason, confidence, summary, status, assigned_to, created_at, claimed_at, resolved_at, customer_ref, last_message_preview}], next_cursor}` |
+| POST | `/v1/handoffs/{id}/claim` | scope `admin` | `{agent_name}` -> the handoff; 409 if claimed by a *different* agent (idempotent if the same one re-claims); 404 if not found/cross-tenant |
+| POST | `/v1/handoffs/{id}/reply` | scope `admin` | `{content}` -> the stored message (`role="human_agent"`); 409 unless `status="claimed"` (see docs/DECISIONS.md P5-005 for why "only the claimer" can't check a caller-supplied agent identity -- none exists in this request) |
+| POST | `/v1/handoffs/{id}/resolve` | scope `admin` | `{hand_back_to_bot}` -> the handoff; `true` sets `conversations.status="bot"` and publishes `handoff.ended` on `conv:{id}`; `false` sets it to `"closed"`; 409 if already resolved |
+| WS | `/v1/handoffs/ws?key=<admin_api_key>` | `?key=` query param, scope `admin` required | `{"type": "handoff.created"\|"handoff.updated", "handoff": <above shape>}`, `{"type": "conversation.message", "conversation_id", "message": {id, conversation_id, role, content, created_at}}` |
+
+Every transition writes one `audit_log` row (`actor`, `action` one of
+`handoff.created`/`handoff.claimed`/`handoff.reply`/`handoff.resolved`,
+`target=handoff_id`, `diff`). `reply` additionally publishes
+`{"type": "human.message", "text", "agent_name"}` on
+`conv:{conversation_id}` (the same channel `WS /v1/chat/ws` already
+relays from -- Phase 4's `WSHumanMessage`, unused until now) so the
+customer sees it live; `resolve(hand_back_to_bot=true)` publishes
+`{"type": "handoff.ended"}` there too (Phase 4's `WSHandoffEnded`).
+`escalate` (called from the agent graph's `handoff` node, unchanged)
+still publishes `{"type": "handoff.started", "reason"}` on the same
+channel, same as Phase 4's `DbHandoffService`.
+
+### Usage (`api/app/usage/service.py`, `api/app/routers/usage.py`)
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| GET | `/v1/usage?from=<date>&to=<date>` | scope `admin` | `{daily: [{date, conversations, resolved_by_bot, escalations, tool_calls, input_tokens, output_tokens}], totals: {same fields, resolution_rate}}` |
+
+`conversations` = conversations created that day; `resolved_by_bot` =
+of those, how many never got a `handoffs` row at all;
+`resolution_rate = totals.resolved_by_bot / totals.conversations` (0 if
+no conversations in range). Always computed directly from
+`usage_events`/`conversations`/`handoffs` (never from the Celery rollup
+cache below) -- see docs/DECISIONS.md P5-007. `to` before `from`, or a
+range over 366 days, is a 400.
+
+`worker/worker/usage_tasks.py::rollup_usage_daily` (Celery task
+`supportdesk.rollup_usage_daily`) computes one day's `DailyUsage` for one
+tenant and caches it in Redis (`usage_rollup:{tenant_id}:{date}`,
+`USAGE_ROLLUP_CACHE_TTL_SECONDS` TTL) -- not consumed by the endpoint
+above in this phase; not on any Celery beat schedule (none exists in
+this codebase yet).
+
+### Tracing (`api/app/tracing/langfuse_tracer.py`)
+
+`LangfuseTracer` implements the unchanged `Tracer` protocol: one Langfuse
+trace per turn (`session_id=conversation_id`, tagged `tenant:{tenant_id}`),
+one span per node, every input/output/metadata value passed through the
+configured `mask_for_logs` first (same recursive masking Phase 4's
+`LogTracer` already did). Falls back to `LogTracer`'s exact behavior,
+without failing the request, whenever `LANGFUSE_PUBLIC_KEY`/
+`LANGFUSE_SECRET_KEY` are unset or a one-time `auth_check()` at
+construction fails (see docs/DECISIONS.md P5-006 -- this is the path
+every test in this phase actually exercises).
