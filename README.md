@@ -105,6 +105,38 @@ keys stored only as SHA-256 hashes). Full reasoning:
 `docs/ARCHITECTURE.md` ("Tenant isolation model") and `docs/DECISIONS.md`
 (D-001 through D-005).
 
+## Phase 2: Config + tools
+
+Adds on top of Phase 0: versioned YAML tenant configuration, three mock
+tenant backend APIs, OpenAPI-based tool import with encrypted secrets, a
+tool HTTP client (`call_tool`), and signed webhooks with retries. See
+`docs/ARCHITECTURE.md`'s "Phase 2" section for the service layout and
+`docs/CONTRACTS.md`/the OpenAPI doc for the exact endpoints.
+
+- `SECRETS_KEY` (`.env`) is the Fernet key tool/webhook secrets are
+  encrypted at rest with. The committed default is a real, working
+  (but obviously not secret) dev-only key -- generate your own for
+  anything beyond local dev:
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+- `mock-tenants/<tenant>/` are three small standalone FastAPI apps (no
+  `uv`/workspace dependency on `api/`) simulating each demo tenant's own
+  backend: `kapda-co` (orders/refunds/exchanges), `carefirst-clinic`
+  (appointments), `quicklend` (loans/EMI/KYC). Each runs as its own
+  Compose service (`kapda-co-mock`, `carefirst-clinic-mock`,
+  `quicklend-mock`, ports 9001-9003) with Bearer auth, seeded fake data,
+  `Idempotency-Key` support, and a `POST /webhooks/supportdesk` endpoint
+  that verifies SupportDesk's webhook signature and rejects a replayed
+  (>5 min old) timestamp.
+- `make seed` now fully configures all three demo tenants: imports each
+  mock API's OpenAPI spec (tools are disabled by default -- see
+  `POST /v1/tools/import`), enables + sets a secret on one representative
+  tool per tenant, uploads + activates `seed/configs/<slug>.yaml`, and
+  registers + tests a webhook endpoint pointed at that tenant's own mock
+  API.
+- Tool secrets and webhook signing secrets are encrypted with Fernet and
+  never returned by any endpoint (only the last 4 characters, for
+  operator recognition -- see `api/tests/test_secret_leak.py`).
+
 ## Design decisions & architecture
 
 See `docs/ARCHITECTURE.md` for the full system design and
