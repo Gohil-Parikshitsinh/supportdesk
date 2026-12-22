@@ -31,6 +31,9 @@ class ConversationSummaryOut(BaseModel):
     status: str
     channel: str
     customer_ref: str | None
+    customer_label: str
+    last_message_preview: str | None
+    last_message_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -66,15 +69,38 @@ class ConversationDetailResponse(BaseModel):
     actions: list[ActionOut]
 
 
-def _summary(c: Conversation) -> ConversationSummaryOut:
+def _summary(
+    c: Conversation, last_message: tuple[str, datetime] | None
+) -> ConversationSummaryOut:
+    preview, preview_at = last_message if last_message is not None else (None, None)
     return ConversationSummaryOut(
         id=c.id,
         status=c.status.value,
         channel=c.channel,
         customer_ref=c.customer_ref,
+        customer_label=c.customer_ref or "Unknown customer",
+        last_message_preview=preview[:200] if preview else None,
+        last_message_at=preview_at,
         created_at=c.created_at,
         updated_at=c.updated_at,
     )
+
+
+async def _last_messages(
+    session: AsyncSession, conversation_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, tuple[str, datetime]]:
+    """One most-recent message per conversation, for the list view's
+    preview text -- `DISTINCT ON` instead of an N+1 query per row."""
+    if not conversation_ids:
+        return {}
+    query = (
+        select(Message.conversation_id, Message.content, Message.created_at)
+        .where(Message.conversation_id.in_(conversation_ids))
+        .distinct(Message.conversation_id)
+        .order_by(Message.conversation_id, Message.created_at.desc())
+    )
+    result = await session.execute(query)
+    return {row.conversation_id: (row.content, row.created_at) for row in result.all()}
 
 
 @router.get(
@@ -104,9 +130,11 @@ async def list_conversations(
     rows = list(result.scalars().all())
     next_cursor = rows[limit].created_at.isoformat() if len(rows) > limit else None
     rows = rows[:limit]
+    last_messages = await _last_messages(session, [c.id for c in rows])
 
     return ConversationListResponse(
-        conversations=[_summary(c) for c in rows], next_cursor=next_cursor
+        conversations=[_summary(c, last_messages.get(c.id)) for c in rows],
+        next_cursor=next_cursor,
     )
 
 
@@ -135,8 +163,9 @@ async def get_conversation(
         .order_by(Action.created_at.asc())
     )
 
+    last_messages = await _last_messages(session, [conversation_id])
     return ConversationDetailResponse(
-        conversation=_summary(conversation),
+        conversation=_summary(conversation, last_messages.get(conversation_id)),
         messages=[
             MessageOut(
                 id=m.id,

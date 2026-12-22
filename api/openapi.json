@@ -562,6 +562,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "customer_label": {
+            "title": "Customer Label",
+            "type": "string"
+          },
           "customer_ref": {
             "anyOf": [
               {
@@ -578,6 +582,29 @@
             "title": "Id",
             "type": "string"
           },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At"
+          },
+          "last_message_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message Preview"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -593,6 +620,9 @@
           "status",
           "channel",
           "customer_ref",
+          "customer_label",
+          "last_message_preview",
+          "last_message_at",
           "created_at",
           "updated_at"
         ],
