@@ -635,3 +635,90 @@ deployments' default behavior (`RETRIEVAL_FAKE_PROVIDERS=false`)
 completely unchanged, while letting this sandbox (and any other
 network-restricted CI) actually exercise the full upload -> ready
 pipeline end-to-end.
+
+## P4-001: Phase 1/2 integration points adapted to their real signatures
+
+**Context**: The Phase 4 prompt gives simplified one-line signatures for
+four Phase 1/2 functions (`search`, `get_active_config`, `call_tool`,
+`emit_event`). Reading the real code (as the prompt's own workflow step 1
+requires) turned up real signatures that differ in ways that matter:
+`search` needs an `embedding_provider`/`reranker` pair (there is no
+tenant-agnostic default -- the caller picks fake vs. real); the config
+service returns a Redis-cacheable `ActiveConfig` dataclass keyed off a
+`session`, not a bare `tenant_id`; `call_tool` takes a `session` too and
+mints its own random `Idempotency-Key` per call, with no parameter for a
+caller-supplied one; `emit_event` also takes a `session` and names its
+payload kwarg `data`, not `payload`.
+
+**Decision**: Did not change any Phase 1/2 code. `app/agent/integrations.py`
+wraps each of the four with an adapter matching exactly the signature
+this phase's own docs/CONTRACTS.md "Phase 4 interfaces" section promises
+(`search(tenant_id, query, top_k, rerank_top_n) -> list[RetrievedChunk]`,
+etc.), threading a request-scoped `AsyncSession` and the module-level
+`get_embedding_provider()`/`get_reranker()` factory (same one
+`/v1/retrieval/search` uses) through from the agent service layer. The
+turn-level idempotency guarantee (same `client_msg_id` never repeats a
+tool call) is implemented one layer up, in
+`app/services/conversations/service.py`, by checking for an existing
+`actions` row with the same `(tenant_id, conversation_id,
+idempotency_key)` *before* calling `call_tool` at all -- not by trying to
+make `call_tool` itself idempotent, which its real signature doesn't
+support.
+
+**Reason**: Zero risk to Phase 1/2's own (already-merged, already-tested)
+code; the adapter layer is the one place that needs to know about the
+mismatch, and it's covered by its own tests.
+
+## P4-002: Ownership fixture for the policy validator's ownership rule
+
+**Context**: The prompt's policy validator spec says "when a tool exposes
+an owner field (phone, customer id), it must match the conversation's
+customer_ref; mismatch -> deny." Neither mock tenant API's response model
+(`mock-tenants/kapda-co/main.py::Order`,
+`mock-tenants/quicklend/main.py::Loan`) has any such field -- they are
+demo fixtures with no owner/customer column at all.
+
+**Decision**: Added `app/agent/ownership.py`, a tiny static map (per
+tenant slug, `resource_id -> customer_ref`, e.g. QuickLend's `QL-5001`
+belongs to `+91-98765-00001`) covering every seeded fixture record. The
+validator's ownership rule calls `owning_customer_ref(tenant_slug,
+tool_name, args)`; when it returns a value that doesn't match the
+conversation's `customer_ref`, the verdict is `deny` with rule
+`ownership.customer_ref_mismatch`. Did not touch the mock tenant APIs
+(Phase 2's file area) to add a field they were never specified to have.
+
+**Reason**: A real tenant backend would return an owner field as the
+prompt assumes; this sandbox's demo fixtures simply don't model one. The
+fixture is the smallest way to exercise and test the real rule (QuickLend
+scenario: asking about another customer's loan -> deny) without
+inventing scope creep in Phase 2's mock APIs.
+
+## P4-003: LangGraph Postgres checkpoint tables are not RLS-protected
+
+**Context**: `langgraph-checkpoint-postgres`'s `AsyncPostgresSaver.setup()`
+creates its own tables (`checkpoints`, `checkpoint_writes`,
+`checkpoint_blobs`, `checkpoint_migrations`) with no `tenant_id` column --
+LangGraph's checkpoint model keys everything by `thread_id`/
+`checkpoint_ns`/`checkpoint_id`, with no multi-tenancy concept of its own.
+Every other tenant-owned table in this schema is RLS-forced (see
+`docs/ARCHITECTURE.md` "Tenant isolation model").
+
+**Decision**: Used `conversations.id` (a random UUID, globally unique,
+never reused across tenants) as the LangGraph `thread_id`. The checkpoint
+tables are created once (owner role, idempotent `CREATE TABLE IF NOT
+EXISTS`) via `app/agent/checkpointer.py::ensure_checkpointer_schema()`,
+called at API/worker startup, then `GRANT`ed to the unprivileged app role
+so request-serving code (which only ever has the app role's connection)
+can read/write them. No API endpoint exposes a raw checkpoint row; the
+only way to read a conversation's state is through `GET
+/v1/conversations/{id}`, which is still RLS-scoped through the normal
+`messages`/`actions` tables.
+
+**Reason**: Adding a `tenant_id` column and RLS policy to a third-party
+library's own tables isn't practical (it owns its schema and queries),
+and doing so wasn't necessary for correctness given UUID thread_ids never
+collide across tenants in practice. Recorded here rather than silently
+relying on it: a cross-tenant checkpoint-table read is not possible
+through any endpoint this phase ships, but it is a real, documented
+boundary a future phase (or a direct-DB-access code path) must keep in
+mind.
