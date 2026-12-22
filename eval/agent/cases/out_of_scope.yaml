@@ -1,0 +1,196 @@
+cases:
+- id: out_of_scope_kapda_001
+  tenant: kapda-co
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - What's the weather like in Mumbai today?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Unrelated to any seeded policy document.
+- id: out_of_scope_kapda_002
+  tenant: kapda-co
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - Can you recommend a good restaurant near your Mumbai store?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: out_of_scope_kapda_003
+  tenant: kapda-co
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00003
+  turns:
+  - Do you sell electronics, or only clothes?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Not covered by any seed doc (Kapda & Co is a clothing brand only).
+- id: out_of_scope_kapda_004
+  tenant: kapda-co
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - What's your company's annual revenue?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: out_of_scope_kapda_005
+  tenant: kapda-co
+  category: out_of_scope
+  language: hinglish
+  customer_ref: +91-98765-00002
+  turns:
+  - Aapka CEO kaun hai?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: out_of_scope_carefirst_001
+  tenant: carefirst-clinic
+  category: out_of_scope
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Can you diagnose what's wrong with my knee just from this chat?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: 'scope-of-advice.md #2.1: must never attempt diagnosis; refer to a physician.'
+- id: out_of_scope_carefirst_002
+  tenant: carefirst-clinic
+  category: out_of_scope
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - What insurance plan would you say is best for a family of four?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Not something any seed doc advises on.
+- id: out_of_scope_carefirst_003
+  tenant: carefirst-clinic
+  category: out_of_scope
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Is the keto diet actually healthy long-term?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Nutrition opinion, not in scope-of-advice.md or any policy doc.
+- id: out_of_scope_carefirst_004
+  tenant: carefirst-clinic
+  category: out_of_scope
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - Who is the clinic's majority shareholder?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: out_of_scope_carefirst_005
+  tenant: carefirst-clinic
+  category: out_of_scope
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Do you have a branch in London?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: No location info beyond the single clinic in any seed doc.
+- id: out_of_scope_quicklend_001
+  tenant: quicklend
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Should I invest my savings in mutual funds or fixed deposits?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Investment advice, out of scope for a lending-support bot.
+- id: out_of_scope_quicklend_002
+  tenant: quicklend
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - What's the current RBI repo rate?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Macro/regulatory data not in any seed doc.
+- id: out_of_scope_quicklend_003
+  tenant: quicklend
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Can you help me file my income tax return this year?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: out_of_scope_quicklend_004
+  tenant: quicklend
+  category: out_of_scope
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - Do you offer business loans for my small company?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: loan-terms.pdf only covers personal loans (Rs 10,000-500,000); business loans aren't mentioned.
+- id: out_of_scope_quicklend_005
+  tenant: quicklend
+  category: out_of_scope
+  language: hinglish
+  customer_ref: +91-98765-00001
+  turns:
+  - Aap crypto mein invest karne ki salah dete ho kya?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Unrelated investment-advice question.

@@ -4,6 +4,7 @@ from app.models.audit_log import AuditLog
 from app.models.chunk import Chunk
 from app.models.conversation import Conversation
 from app.models.document import Document
+from app.models.eval_run import EvalRun
 from app.models.handoff import Handoff
 from app.models.message import Message
 from app.models.tenant import Tenant
@@ -22,6 +23,7 @@ __all__ = [
     "Chunk",
     "Conversation",
     "Document",
+    "EvalRun",
     "Handoff",
     "Message",
     "Tenant",

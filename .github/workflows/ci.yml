@@ -104,6 +104,16 @@ jobs:
       - name: pytest
         run: cd api && uv run pytest -v
 
+      # --- Phase 6: evaluation ---
+      # api/tests/test_eval_smoke.py (the CI smoke subset) already ran as
+      # part of the `pytest -v` step above (it lives under api/tests/,
+      # picked up by the same testpaths); this is eval/agent/'s own unit
+      # test suite (metrics.py / policy_check.py), which lives outside
+      # api/tests/ and so needs its own invocation -- see
+      # eval/agent/README.md "Running the code".
+      - name: eval/agent unit tests (metrics, policy checker)
+        run: cd api && uv run pytest ../eval/agent/tests -v
+
       - name: openapi.json is up to date
         run: |
           cd api

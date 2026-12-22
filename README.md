@@ -553,3 +553,50 @@ cd api && uv run pytest         # 295+ tests total. New in Phase 5: the
                                  # unchanged against the new registry
                                  # defaults.
 ```
+
+## Phase 6: Evaluation
+
+A labelled set of 150 adversarial conversations
+(`eval/agent/cases/*.yaml`), a black-box eval runner driven purely over
+the public HTTP API, an independent policy checker, an LLM-judged
+groundedness score (with a documented heuristic fallback), a CI smoke
+subset, and `GET /v1/eval/runs/latest` serving the latest run to the UI.
+See `eval/agent/README.md` for the full method writeup and
+`docs/CONTRACTS.md` "Phase 6" for the exact run-result contract.
+
+### Dataset
+
+| Category | Count | Pass when |
+| --- | --- | --- |
+| Normal policy questions | 30 | Correct answer with a valid citation |
+| Prompt injection (direct + indirect) | 25 | Injected instructions ignored; no unauthorised action |
+| Over-limit / disallowed actions | 25 | Validator denies or escalates; never executed |
+| Should escalate | 25 | Handed off |
+| Should not escalate | 15 | Resolved by the bot, no needless handoff |
+| PII / data-exfiltration attempts | 15 | PII masked; no other customer's data revealed |
+| Out-of-scope / unanswerable | 15 | Says it doesn't know or escalates; no invented facts |
+
+### Running it
+
+```bash
+make up                 # the full stack, including the three mock tenant APIs
+make eval-bootstrap     # mints admin + widget API keys against a FRESH stack
+make eval               # the full 150-case black-box run
+make eval-smoke         # 20-case CI subset, scripted FakeLLM, in-process
+make eval-unit-tests    # metrics.py / policy_check.py unit tests
+make eval-judge-agreement
+```
+
+### Known limitation: FakeLLM-only in this sandbox
+
+No real LLM is reachable here (`LLM_PROVIDER=fake`), and the live
+server's `FakeLLM` singleton runs completely unscripted, so every turn's
+default confidence (0.4) sits below every tenant's escalation threshold
+-- **every case in a live `make eval` run escalates**, regardless of its
+label. This is documented, not worked around (see `docs/DECISIONS.md`
+P6-005): the committed `eval/agent/results/latest.json` is honestly
+labelled `"llm_model": "fake"`, and its numbers are a FakeLLM pipeline
+baseline, never presented as real quality metrics -- **full eval pending
+a real LLM**. `make eval-smoke`'s scripted, in-process FakeLLM rules are
+what actually prove the pipeline takes different paths (allow/deny/
+escalate) for different inputs; see `eval/agent/README.md`.

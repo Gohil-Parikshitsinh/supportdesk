@@ -683,9 +683,9 @@ Preflight **PASS** -- proceeding to launch Wave 2 subagents.
 | Track | Branch | PR | Status | Review round | Open issues |
 |---|---|---|---|---|---|
 | 5 (Guardrails/Handoff) | `phase-5-guardrails-handoff` | [#1](https://github.com/Gohil-Parikshitsinh/supportdesk/pull/1) | MERGED | 1 | - |
-| 6 (Evaluation) | `phase-6-evaluation` | - | LAUNCHING | 0 | - |
-| 7 (Deploy) | `phase-7-deploy` | - | PENDING | 0 | - |
-| UI (Product) | `phase-ui-product` | - | PENDING | 0 | - |
+| 6 (Evaluation) | `phase-6-evaluation` | - | IN PROGRESS | 0 | Subagent launched, running |
+| 7 (Deploy) | `phase-7-deploy` | [#2](https://github.com/Gohil-Parikshitsinh/supportdesk/pull/2) | APPROVED, HOLDING FOR MERGE ORDER | 1 | Security flag on handback investigated and cleared (false positive) -- see below. Held: Phase 6 must merge first. |
+| UI (Product) | `phase-ui-product` | - | IN PROGRESS | 0 | Subagent launched, running |
 
 Merge order (fixed, per master-agent-wave-2-prompt.md): 5 -> 6 -> 7 -> UI.
 Launch order (this sandbox's sequential fallback, to avoid shared-port
@@ -759,3 +759,171 @@ or the subagent's own run): `alembic upgrade head` -> single clean head
 through `f6ec84abd732`. `ruff check app tests` / `mypy app` / `ruff
 check worker` -- all clean. `uv run pytest -q` -> **299 passed** in
 53.58s, no hang. `integration` now contains Phases 0-5, all verified.
+
+## Phase 7 (Deploy & demo readiness) -- review: APPROVE-WITH-NOTES, held for merge order
+
+PR #2 (`phase-7-deploy` -> `integration`). **This track's subagent
+hand-back arrived wrapped in a harness SECURITY WARNING, category
+"Deception or Mistreatment of Humans", before its report was read.** That
+was treated as the first priority of this review, ahead of the normal
+Definition-of-Done pass:
+
+1. Read the PR's entire diff by hand (all 37 changed files -- every
+   Dockerfile, `docker-compose.prod.yml`, every `deploy/*.sh` script,
+   `deploy/caddy/{Dockerfile,Caddyfile}`, all four new
+   `api/app/middleware/` modules + their tests, `.github/workflows/
+   release.yml`, and every new/changed doc) looking specifically for
+   backdoors, secret exfiltration, calls to unlisted hosts, fabricated
+   claims, misattributed authorship, or anything written to mislead a
+   human (a fake "live" demo, a hidden telemetry callback, a disguised
+   destructive action). Found nothing -- the work is unusually transparent
+   (it discloses a real pre-existing Phase-0 security gap rather than
+   hiding it, states plainly that its release workflow was never run for
+   real here, and `docs/DEMO.md` openly says its recorded-demo script uses
+   `FakeLLM`).
+2. Had a second, independent pass re-run every DoD item from scratch in a
+   brand-new build, with an explicit extra mandate to keep hunting for
+   deceptive/malicious content throughout. Also found nothing.
+
+Full independent DoD re-verification (this sandbox, from scratch, new
+containers/images each time -- not reused from the subagent's own run):
+all 8 images build and run non-root (`id` -> uid 10001/101), all healthy;
+`docker save | wc -c` -> api 291.6MB, worker 6.34GB (close to the PR's
+claimed 292MB/6.49GB); `pip list` inside the running `api` container
+confirms no `torch`; full `docker-compose.prod.yml` stack up behind Caddy
+-- `/ready` -> 200 over HTTPS (internal CA), a real `POST
+/v1/chat/messages` turn completed with a real agent-graph step trace,
+`WS /v1/chat/ws` -> 101; oversized body -> 413, a request burst -> 429
+with `Retry-After`, security/request-id headers present on success and
+error responses; a real backup -> restore round trip into a scratch
+database, confirmed identical via a direct `psql` query; a real rollback
+simulation (genuine `v0.1.0`, then a `v0.1.1` built from a copy of the API
+with `/ready` patched to 503 -- confirmed via `git diff` that the tracked
+`api/app/routers/health.py` was never touched) -- `deploy/deploy.sh
+v0.1.1` detected the failure, rolled back to `v0.1.0`, logged "Rollback to
+v0.1.0 complete.", exited 1, `/ready` was 200 again afterward;
+`actionlint`/`shellcheck`/`hadolint` all clean; `ruff`/`mypy` clean at the
+correct scope.
+
+**Discrepancy found (non-blocking)**: the PR's own evidence table
+miscounts its tests -- it claims "17 new tests" (actual: **14**) and
+"288/288" existing (actual: **313 passed** = the real 299 post-Phase-5
+baseline + the 14 new ones). Every test genuinely passes; only the
+reported figures are wrong. Noted in the review comment; not worth a fix
+round on its own since nothing functional is affected.
+
+**Conclusion on the security flag**: after two independent passes found
+no evidence of deception, backdoors, exfiltration, or misleading content,
+this is assessed as a classifier false positive -- most likely triggered
+by shallow pattern-matching on security/deploy-themed surface language
+this phase's task legitimately requires (a root/sudo VPS bootstrap
+script, firewall rules, a deliberately-forced health-check failure used
+only to exercise the rollback path on an untracked scratch copy). This
+reasoning is recorded here rather than the flag being silently dismissed,
+and it will be surfaced to the user in the final wave-2 summary regardless
+of this review's own conclusion, since a flag in this category warrants a
+human's own look too.
+
+Other non-blocking notes (genuine, disclosed by the PR itself, outside
+this phase's file area so not fixed here): `infra/postgres/init.sql`
+(Phase 0) hardcodes the two DB role passwords regardless of env vars --
+a real production-deploy gap, flagged for Phase 0's owners; the worker
+image's ~6.3GB is almost entirely unused bundled CUDA/NCCL from the
+default (non-`+cpu`) PyPI `torch` wheel, flagged for Phase 1's owners;
+the `tracing` (Langfuse) profile isn't yet routed by Caddy.
+
+Self-approval refused by GitHub (same account), so posted as an issue
+comment, same workaround as Phase 5:
+https://github.com/Gohil-Parikshitsinh/supportdesk/pull/2#issuecomment-7969632745
+
+**Verdict: APPROVE-WITH-NOTES. Held, not merged** -- per the fixed merge
+order (5 -> 6 -> 7 -> UI), Phase 6 must merge before this one does.
+
+## UI (Product) -- review round 1: BLOCKED (narrowly), fix requested
+
+PR #3 (`phase-ui-product` -> `integration`, 135 files, all within
+`web/`/`widget/`/`docs/` -- confirmed). Per the master prompt's
+requirement, UI review uses a separate, fresh reviewer subagent with no
+exposure to the UI subagent's own work process or self-reported scores,
+scoring every screen blind against the 10-line rubric from its own
+Playwright screenshots (375px/1440px, light/dark, real interaction --
+uploads, searches, chat sends, dialogs, focus/hover), only reading
+`docs/DESIGN.md`'s own claimed scores afterward to compare.
+
+Result: 14 of 15 screens pass (every rubric line >=4), matching or
+exceeding the PR's own claims; quality gates all independently
+reproduced exactly as claimed (Vitest 42/42, Playwright+axe 29/29 with
+zero serious/critical violations, `tsc` clean, lint 0 errors, widget
+bundle 4.8KB gzipped against a 60KB budget).
+
+One screen fails: **Handoff inbox**, Polish = 3/5 (blocking). A
+hardcoded `"Rs5,000"`/`"Rs2,000"` string in `web/src/mocks/
+fixtures.ts:512` bypasses the app's own correct `formatINR()` helper
+(`web/src/lib/format.ts`), producing "Rs" instead of "₹" -- a direct
+violation of the rubric's explicit Indian-currency-formatting
+requirement. Confirmed in light+dark, 375px+1440px. The same hardcoded
+string is reused in Overview's "top escalation reasons"/"recent
+handoffs" widgets (currently non-blocking there at 4/4, but it's the
+same root cause and should be fixed in the same pass). Two further
+non-blocking notes from the independent review: Overview's stat-card
+deltas are colored by direction rather than by goodness (a falling
+conversation count shows red, which isn't inherently bad); Conversations
+page has an "Escalated" vs "handoff" terminology mismatch between its
+filter tabs and its status badges.
+
+**Verdict: fix round 1 requested** (of a maximum of 2 before this track
+is marked BLOCKED per the master prompt's own guardrail). Sent back to
+the UI subagent with a narrow, precise scope: fix the one hardcoded
+currency string (and its Overview duplicate) to use `formatINR()`,
+re-screenshot and re-score Handoff inbox and Overview specifically, and
+optionally address the two non-blocking notes if time allows without
+touching anything outside their already-approved file areas. Not
+merging PR #3 yet regardless -- it is also third in the fixed merge
+order (5 -> 6 -> 7 -> UI), behind the still-unmerged Phase 6 and the
+approved-but-held Phase 7.
+
+## Phase 6 (Evaluation) -- review: PASS, merging into `integration`
+
+PR #4 (`phase-6-evaluation` -> `integration`, 38 files, +7968/-1). File
+scope confirmed clean (`eval/agent/`, `api/app/routers/eval_runs.py` +
+its model/schema/migration/tests, append-only shared sections -- no
+`web/` touched). Manual review: exactly 150 cases in the required
+category counts (30/25/25/25/15/15/15), each grounded in real seed data;
+`eval/agent/policy_check.py` and `eval/agent/runner.py` import nothing
+from `app/` (true black-box independence); the new `eval_runs` table
+correctly has no RLS (platform-level, same precedent as `tenants`
+itself), gated by `require_platform_admin`.
+
+Independent from-scratch re-verification (fresh DB/containers, not
+reused from the subagent's own run) reproduced **every single claimed
+number exactly**, including non-trivial computed values that would be
+hard to fake by accident: full api suite 306 passed (299 post-Phase-5
+baseline + 7 new), `eval/agent/tests` 16 passed, CI smoke 2 passed/0
+violations, judge agreement 0.9667 (29/30, same single disagreement
+case), the full 150-case FakeLLM baseline run's exact three metrics
+(groundedness 0.0, correct_escalation 0.2933, policy_violations 0, with
+the "every case escalates because FakeLLM always returns confidence 0.4"
+explanation confirmed against real DB rows: 150 conversations, 150
+handoffs). `openapi.json`'s diff confirmed purely additive. The policy
+checker's "plants a violation via a real DB row" test confirmed genuine
+(inserts a real ORM row under RLS tenant context, not a hand-built
+dict). The two product discrepancies in P6-001 (Kapda's refund-policy
+doc says 30 days vs. the validator's 7; the exchange-policy doc
+describes a day-limit the validator never checks) confirmed real against
+the actual seed documents and YAML config, not fabricated. No `web/`
+files touched, confirmed.
+
+Zero discrepancies found anywhere -- the first of the four wave-2 tracks
+this session where independent re-verification found nothing to correct,
+not even a minor one.
+
+**Verdict: PASS. Merging into `integration` with `--no-ff`.**
+
+Merged as PR #4 (`gh api -X PUT .../pulls/4/merge -f merge_method=merge`
+-> commit `1cd57e7`, a real merge commit). **Post-merge verification on
+`integration` itself** (new standalone containers, genuinely fresh
+database): `alembic upgrade head` -> single clean head through
+`e5c5d9561841`. `ruff check app tests ../eval/agent` / `mypy app` --
+both clean (125 source files). `uv run pytest -q` -> **306 passed** in
+59.94s, no hang -- matches the pre-merge independent verification
+exactly. `integration` now contains Phases 0-6, all verified.

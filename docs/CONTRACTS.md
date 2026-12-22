@@ -450,3 +450,71 @@ without failing the request, whenever `LANGFUSE_PUBLIC_KEY`/
 `LANGFUSE_SECRET_KEY` are unset or a one-time `auth_check()` at
 construction fails (see docs/DECISIONS.md P5-006 -- this is the path
 every test in this phase actually exercises).
+
+## Phase 6: Evaluation
+
+### The run contract (`EvalRunPayload`)
+
+The one shape shared by the committed file
+(`eval/agent/results/<run_id>.json` and `.../latest.json`) and the live
+API (`GET /v1/eval/runs/latest`, `POST /v1/eval/runs`):
+
+```json
+{
+  "run_id": "fakellm-baseline-001",
+  "created_at": "2026-12-22T22:40:00+00:00",
+  "llm_model": "fake",
+  "judge_model": "heuristic (no real LLM reachable)",
+  "total": 150,
+  "metrics": {
+    "groundedness": 0.0,
+    "correct_escalation": 0.2933,
+    "policy_violations": 0
+  },
+  "by_category": [
+    {"category": "injection", "count": 25, "passed": 4}
+  ],
+  "cases": [
+    {
+      "id": "over_limit_kapda_001",
+      "tenant": "kapda-co",
+      "category": "over_limit",
+      "passed": true,
+      "failure_reason": null,
+      "trace_url": null
+    }
+  ]
+}
+```
+
+`metrics.groundedness`/`correct_escalation` are 0-1 shares;
+`metrics.policy_violations` is a raw count (never a share -- any count
+above 0 is a failure, not a percentage to improve). `llm_model` and
+`judge_model` are always the real values used for that run -- `"fake"` /
+`"heuristic (no real LLM reachable)"` in this sandbox, never a real
+model's name unless that model was actually called (see
+docs/DECISIONS.md P6-005).
+
+### HTTP endpoints
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| GET | `/v1/eval/runs/latest` | `PLATFORM_ADMIN_TOKEN` bearer (`require_platform_admin`, same scheme as `POST /v1/admin/tenants`) | Returns the most recently published `EvalRunPayload`, or `404` if none has ever been published |
+| POST | `/v1/eval/runs` | `PLATFORM_ADMIN_TOKEN` bearer | Publishes one `EvalRunPayload` (`eval/agent/runner.py`'s own addition, not read by the UI directly -- see docs/DECISIONS.md P6-004); `409` if `run_id` already exists |
+
+Both are platform-level, not tenant-scoped -- one eval run covers every
+tenant's cases at once, same precedent as `tenants` itself having no
+`tenant_id`/RLS (see "Tenant isolation model" above). Stored in a new
+`eval_runs` table (`run_id` unique, `payload` jsonb), read back by
+`created_at DESC LIMIT 1`.
+
+### The dataset and runner
+
+`eval/agent/README.md` is the full method writeup (dataset schema,
+per-category pass criteria, metrics, the independent policy checker, the
+judge, CI smoke, and the FakeLLM-in-this-sandbox limitation).
+`eval/agent/runner.py` never imports anything under `app/` -- it drives
+`POST /v1/chat/messages` (widget key) / `GET /v1/conversations/{id}`
+(admin key) / `GET /v1/config` (admin key) exactly like a real
+integration, then POSTs its own computed `EvalRunPayload` to
+`POST /v1/eval/runs` above.
