@@ -208,3 +208,80 @@ Re-verified independently:
 Phase 1 is **PASS**, round 0, with one explicitly-flagged
 environment-blocked DoD line (real-model eval numbers) and one
 contract-reconciliation item carried forward to Phase 3's verification.
+
+## Phase 3 verification (PASS) -- round 0
+
+Re-verified independently:
+
+- **Scope check**: `git diff phase-0...origin/phase-3-frontend --stat` --
+  152 files, strictly inside `web/`, `widget/`, `docs/DESIGN.md`,
+  `docs/screenshots/`, `docs/DECISIONS.md`, plus append-only additions to
+  `Makefile`, `README.md`, `.github/workflows/ci.yml` (two new jobs:
+  `widget`, `e2e`; one pre-existing job's display `name:` line edited,
+  harmless). No `api/`, `worker/`, `mock-tenants/` touched. Cleanest scope
+  of the three phases.
+- **Lint/typecheck/test/build**, run myself, fresh `pnpm install`: oxlint
+  -- 0 errors (same handful of pre-existing-pattern warnings Phase 0 itself
+  has in `button.tsx`/`badge.tsx`, plus a few new ones, all `nit`-level);
+  `tsc -b` clean; **zero** `: any` in `web/src`/`widget/src` (grep,
+  confirmed); Vitest **20/20 passed**; `vite build` succeeds (one
+  large-chunk warning for the Monaco-based config editor, already flagged
+  honestly by the subagent, route-level code-split so it doesn't affect
+  other screens).
+- **Playwright**: `pnpm run e2e` -> **15/15 passed** (8 smoke incl. sign
+  in/out, document upload reaching ready, search playground, config
+  edit/validate/activate, claim+resolve a handoff, chat playground
+  streaming with a citation, and the widget opening inside Shadow DOM from
+  its own demo server; 7 axe accessibility checks across the main
+  screens, all clean).
+- **Widget**: fresh `pnpm install` + `pnpm run build` + `pnpm run size` --
+  **4.2 KB gzipped**, well under the 60 KB budget. Loaded
+  `widget/demo.html` in a real headless browser: renders a realistic fake
+  Kapda & Co. storefront with the chat bubble in the corner;
+  `document.querySelectorAll('*')` confirmed a real `shadowRoot` is
+  attached (Shadow DOM isolation genuinely in place, not just claimed).
+- **Visual check**: loaded the live dev server (not just screenshots from
+  the subagent) and captured Overview and Agent Config myself --
+  professional, dense, B2B-appropriate (Linear/Intercom-grade, not a
+  generic template); Monaco YAML editor with real syntax highlighting,
+  inline validity indicator, and a working version-history panel with
+  diff/activate actions.
+- **Contract reconciliation against the now-verified real Phase 1/2
+  endpoints** (this is the valuable part of verifying Phase 3 *after*
+  Phase 1/2, not before): read `web/src/api/pending.ts` in full and
+  checked every `// PENDING` marker against the real `api/openapi.json`
+  schemas I already inspected for Phase 1/2:
+  - **Confirmed real mismatch** (already flagged under Phase 1's entry
+    above): `RetrievalResult.citation_label: string` (flat) vs the real
+    `RetrievedChunkOut.citation: {chunk_id, document_id, label}` (nested
+    object). Phase 3's own file comment already says exactly how to fix
+    this ("point its hook at a generated `schema.d.ts` type instead") --
+    this is normal, expected pending-contract debt, not a defect in
+    either phase's own work, and following the master prompt's rule
+    (`docs/CONTRACTS.md`, which Phase 1 populated correctly per its own
+    prompt, is the tiebreaker) the fix belongs in Phase 3's retrieval hook
+    when that group's mocks are switched off.
+  - **Also pending** (same category, expected): `ConfigVersion.note`,
+    `ActiveConfigResponse.activated_at` (real shape uses `is_active`, plus
+    extra fields `id`/`parsed`/`created_by`), `ToolSummary.parameters_schema`
+    / `has_secret`/`secret_set_at`, `WebhookEndpoint.signing_secret`
+    shown-once assumption (matches the real behavior, confirmed during
+    Phase 2 verification above -- this one is actually already correct).
+    None of these are contract-breaking for Phase 3's own Definition of
+    Done (which only requires working against mocks/Phase 0 real
+    endpoints); they're exactly the reconciliation work the master
+    prompt's step 6 anticipates, catalogued here rather than silently
+    left for someone to rediscover.
+  - The Agent Config screen's demo/placeholder YAML content (shown in my
+    screenshot) uses a different shape than Phase 2's real schema
+    (`tone`/`actions`/`escalation`/`retrieval` keys) -- this is sample
+    *content*, not part of the request/response contract (`/v1/config/validate`
+    takes an opaque `yaml_text` string either way), so it needs no code
+    fix, just updated demo content whenever Phase 3 wires up real Phase 2
+    config.
+- No fix round needed -- Phase 3 built exactly what its prompt and the
+  given pending contract asked for, inside its own file-area boundary,
+  and the real mismatches found are pre-declared, expected reconciliation
+  work for the switch-off-mocks step, not scope or quality defects.
+
+Phase 3 is **PASS**, round 0.
