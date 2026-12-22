@@ -9,7 +9,7 @@ from app.core.errors import (
     http_exception_handler,
     validation_exception_handler,
 )
-from app.routers import admin, api_keys, health, me
+from app.routers import admin, api_keys, documents, health, me, retrieval
 
 settings = get_settings()
 
@@ -38,3 +38,5 @@ app.include_router(health.router)
 app.include_router(admin.router)
 app.include_router(api_keys.router)
 app.include_router(me.router)
+app.include_router(documents.router)
+app.include_router(retrieval.router)

@@ -34,6 +34,10 @@ class Chunk(TenantOwnedMixin, Base):
     section: Mapped[str | None] = mapped_column(Text)
     page: Mapped[int | None] = mapped_column(Integer)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+    # 'simple' config (not 'english'): no stemming/stopword removal, so
+    # Hindi/Gujarati tokens aren't mangled by English-specific rules --
+    # see docs/DECISIONS.md P1-003 (this supersedes Phase 0's original
+    # 'english' config via a new migration, not an edit to the old one).
     tsv: Mapped[str] = mapped_column(
-        TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
+        TSVECTOR, Computed("to_tsvector('simple', content)", persisted=True)
     )

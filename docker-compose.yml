@@ -37,8 +37,14 @@ services:
       REDIS_URL: redis://redis:6379/0
       PLATFORM_ADMIN_TOKEN: ${PLATFORM_ADMIN_TOKEN:-change-me-in-env}
       ENV: development
+      # Phase 1: local-disk document storage + retrieval provider selection.
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
     ports:
       - "8000:8000"
+    volumes:
+      # Phase 1: shared with worker so both can read/write uploaded files.
+      - documents_data:/data/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,6 +67,12 @@ services:
       DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}@postgres:5432/${POSTGRES_DB:-supportdesk}
       REDIS_URL: redis://redis:6379/0
       ENV: development
+      # Phase 1: local-disk document storage (parsing/embedding reads
+      # here); heavy ML deps (torch, sentence-transformers) live only in
+      # this image, never api's -- see docs/DECISIONS.md P1-002.
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+    volumes:
+      - documents_data:/data/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,3 +95,4 @@ services:
 
 volumes:
   postgres_data:
+  documents_data:  # Phase 1: uploaded documents (Storage interface, local-disk impl)
