@@ -3,11 +3,11 @@ import { HttpResponse, http } from 'msw'
 import type { EvalRun } from '@/api/pending'
 import { resolveTenantFromKey } from '@/mocks/fixtures'
 
-/** PENDING (Phase 6 hasn't merged into `integration` yet): shaped exactly
- * from the `GET /v1/eval/runs/latest` contract in
- * prompts/phase-ui-product-prompt.md. Swap off (`VITE_USE_MOCKS_EVAL=false`)
- * once the real endpoint exists -- see docs/DESIGN.md "PENDING for backend
- * phases". */
+/** Shaped exactly from the real `GET /v1/eval/runs/latest` contract
+ * (`api/app/routers/eval_runs.py` / `api/app/schemas/eval.py`). Used when
+ * `VITE_USE_MOCKS_EVAL=true` (or the master `VITE_USE_MOCKS` switch is on
+ * with no per-group override); set `VITE_USE_MOCKS_EVAL=false` to hit the
+ * real endpoint instead. */
 function evalRunFor(tenantSlug: string): EvalRun {
   const cases: EvalRun['cases'] = [
     { id: 'case-001', tenant: tenantSlug, category: 'refund_policy', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-001' },

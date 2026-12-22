@@ -13,9 +13,6 @@ export type MockGroup =
   | 'CONVERSATIONS'
   | 'USAGE'
   | 'HANDOFFS'
-  /** Phase 6 hasn't merged into `integration` yet -- always mocked
-   * regardless of `VITE_USE_MOCKS` until it does (there is no real
-   * endpoint to fall back to). See docs/DESIGN.md PENDING items. */
   | 'EVAL'
 
 function readFlag(name: string): string | undefined {
@@ -30,9 +27,5 @@ export function mocksEnabledFor(group: MockGroup): boolean {
   const override = readFlag(`VITE_USE_MOCKS_${group}`)
   if (override === 'true') return true
   if (override === 'false') return false
-  // Phase 6 (eval) has no real endpoint on `integration` yet -- stay
-  // mocked by default even with the master switch off, same as every
-  // other not-yet-merged phase was before it merged.
-  if (group === 'EVAL') return true
   return mocksEnabled()
 }
