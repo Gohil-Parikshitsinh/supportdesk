@@ -683,9 +683,9 @@ Preflight **PASS** -- proceeding to launch Wave 2 subagents.
 | Track | Branch | PR | Status | Review round | Open issues |
 |---|---|---|---|---|---|
 | 5 (Guardrails/Handoff) | `phase-5-guardrails-handoff` | [#1](https://github.com/Gohil-Parikshitsinh/supportdesk/pull/1) | MERGED | 1 | - |
-| 6 (Evaluation) | `phase-6-evaluation` | - | LAUNCHING | 0 | - |
-| 7 (Deploy) | `phase-7-deploy` | - | PENDING | 0 | - |
-| UI (Product) | `phase-ui-product` | - | PENDING | 0 | - |
+| 6 (Evaluation) | `phase-6-evaluation` | - | IN PROGRESS | 0 | Subagent launched, running |
+| 7 (Deploy) | `phase-7-deploy` | [#2](https://github.com/Gohil-Parikshitsinh/supportdesk/pull/2) | APPROVED, HOLDING FOR MERGE ORDER | 1 | Security flag on handback investigated and cleared (false positive) -- see below. Held: Phase 6 must merge first. |
+| UI (Product) | `phase-ui-product` | - | IN PROGRESS | 0 | Subagent launched, running |
 
 Merge order (fixed, per master-agent-wave-2-prompt.md): 5 -> 6 -> 7 -> UI.
 Launch order (this sandbox's sequential fallback, to avoid shared-port
@@ -759,3 +759,82 @@ or the subagent's own run): `alembic upgrade head` -> single clean head
 through `f6ec84abd732`. `ruff check app tests` / `mypy app` / `ruff
 check worker` -- all clean. `uv run pytest -q` -> **299 passed** in
 53.58s, no hang. `integration` now contains Phases 0-5, all verified.
+
+## Phase 7 (Deploy & demo readiness) -- review: APPROVE-WITH-NOTES, held for merge order
+
+PR #2 (`phase-7-deploy` -> `integration`). **This track's subagent
+hand-back arrived wrapped in a harness SECURITY WARNING, category
+"Deception or Mistreatment of Humans", before its report was read.** That
+was treated as the first priority of this review, ahead of the normal
+Definition-of-Done pass:
+
+1. Read the PR's entire diff by hand (all 37 changed files -- every
+   Dockerfile, `docker-compose.prod.yml`, every `deploy/*.sh` script,
+   `deploy/caddy/{Dockerfile,Caddyfile}`, all four new
+   `api/app/middleware/` modules + their tests, `.github/workflows/
+   release.yml`, and every new/changed doc) looking specifically for
+   backdoors, secret exfiltration, calls to unlisted hosts, fabricated
+   claims, misattributed authorship, or anything written to mislead a
+   human (a fake "live" demo, a hidden telemetry callback, a disguised
+   destructive action). Found nothing -- the work is unusually transparent
+   (it discloses a real pre-existing Phase-0 security gap rather than
+   hiding it, states plainly that its release workflow was never run for
+   real here, and `docs/DEMO.md` openly says its recorded-demo script uses
+   `FakeLLM`).
+2. Had a second, independent pass re-run every DoD item from scratch in a
+   brand-new build, with an explicit extra mandate to keep hunting for
+   deceptive/malicious content throughout. Also found nothing.
+
+Full independent DoD re-verification (this sandbox, from scratch, new
+containers/images each time -- not reused from the subagent's own run):
+all 8 images build and run non-root (`id` -> uid 10001/101), all healthy;
+`docker save | wc -c` -> api 291.6MB, worker 6.34GB (close to the PR's
+claimed 292MB/6.49GB); `pip list` inside the running `api` container
+confirms no `torch`; full `docker-compose.prod.yml` stack up behind Caddy
+-- `/ready` -> 200 over HTTPS (internal CA), a real `POST
+/v1/chat/messages` turn completed with a real agent-graph step trace,
+`WS /v1/chat/ws` -> 101; oversized body -> 413, a request burst -> 429
+with `Retry-After`, security/request-id headers present on success and
+error responses; a real backup -> restore round trip into a scratch
+database, confirmed identical via a direct `psql` query; a real rollback
+simulation (genuine `v0.1.0`, then a `v0.1.1` built from a copy of the API
+with `/ready` patched to 503 -- confirmed via `git diff` that the tracked
+`api/app/routers/health.py` was never touched) -- `deploy/deploy.sh
+v0.1.1` detected the failure, rolled back to `v0.1.0`, logged "Rollback to
+v0.1.0 complete.", exited 1, `/ready` was 200 again afterward;
+`actionlint`/`shellcheck`/`hadolint` all clean; `ruff`/`mypy` clean at the
+correct scope.
+
+**Discrepancy found (non-blocking)**: the PR's own evidence table
+miscounts its tests -- it claims "17 new tests" (actual: **14**) and
+"288/288" existing (actual: **313 passed** = the real 299 post-Phase-5
+baseline + the 14 new ones). Every test genuinely passes; only the
+reported figures are wrong. Noted in the review comment; not worth a fix
+round on its own since nothing functional is affected.
+
+**Conclusion on the security flag**: after two independent passes found
+no evidence of deception, backdoors, exfiltration, or misleading content,
+this is assessed as a classifier false positive -- most likely triggered
+by shallow pattern-matching on security/deploy-themed surface language
+this phase's task legitimately requires (a root/sudo VPS bootstrap
+script, firewall rules, a deliberately-forced health-check failure used
+only to exercise the rollback path on an untracked scratch copy). This
+reasoning is recorded here rather than the flag being silently dismissed,
+and it will be surfaced to the user in the final wave-2 summary regardless
+of this review's own conclusion, since a flag in this category warrants a
+human's own look too.
+
+Other non-blocking notes (genuine, disclosed by the PR itself, outside
+this phase's file area so not fixed here): `infra/postgres/init.sql`
+(Phase 0) hardcodes the two DB role passwords regardless of env vars --
+a real production-deploy gap, flagged for Phase 0's owners; the worker
+image's ~6.3GB is almost entirely unused bundled CUDA/NCCL from the
+default (non-`+cpu`) PyPI `torch` wheel, flagged for Phase 1's owners;
+the `tracing` (Langfuse) profile isn't yet routed by Caddy.
+
+Self-approval refused by GitHub (same account), so posted as an issue
+comment, same workaround as Phase 5:
+https://github.com/Gohil-Parikshitsinh/supportdesk/pull/2#issuecomment-7969632745
+
+**Verdict: APPROVE-WITH-NOTES. Held, not merged** -- per the fixed merge
+order (5 -> 6 -> 7 -> UI), Phase 6 must merge before this one does.
