@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import Boolean, ForeignKeyConstraint, Text
+from sqlalchemy import Boolean, ForeignKeyConstraint, Numeric, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,3 +37,11 @@ class Message(TenantOwnedMixin, Base):
     # The AgentEvent list for this turn (only ever set on an assistant
     # message), shown as the step timeline in the playground/transcript.
     steps: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # The rest of TurnResult that isn't already a column elsewhere (only
+    # ever set on an assistant message) -- lets a replayed
+    # POST /v1/chat/messages (same client_msg_id) reconstruct the exact
+    # TurnResult it returned the first time, not an approximation.
+    confidence: Mapped[float | None] = mapped_column(Numeric(4, 3))
+    grounding_score: Mapped[float | None] = mapped_column(Numeric(4, 3))
+    handed_off: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    handoff_reason: Mapped[str | None] = mapped_column(Text)
