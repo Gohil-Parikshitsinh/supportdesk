@@ -1,5 +1,10 @@
+import os
+import subprocess
+import sys
+import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,6 +15,58 @@ from app.core.config import get_settings
 from app.main import app
 
 PLATFORM_ADMIN_TOKEN = get_settings().platform_admin_token
+
+# Phase 2: the three mock tenant APIs (mock-tenants/), run as plain
+# subprocesses on fixed test-only ports (distinct from the
+# docker-compose.yml ports 9001-9003, which are for `make up`/`make seed`
+# -- so pytest never fights a locally-running `docker compose up` for a
+# port) for the duration of the test session. This needs no Docker: the
+# same venv pytest runs in already has fastapi+uvicorn (api/pyproject.toml
+# dependencies), and each mock app is a single-file FastAPI app with no
+# dependency on the api/ package.
+MOCK_TENANT_APIS = {
+    "kapda-co": {"port": 19001, "token": "test-kapda-token"},
+    "carefirst-clinic": {"port": 19002, "token": "test-carefirst-token"},
+    "quicklend": {"port": 19003, "token": "test-quicklend-token"},
+}
+_MOCK_TENANTS_DIR = Path(__file__).resolve().parents[2] / "mock-tenants"
+
+
+@pytest.fixture(scope="session")
+def mock_tenant_apis() -> Iterator[dict[str, dict[str, int | str]]]:
+    procs: list[subprocess.Popen[bytes]] = []
+    for name, cfg in MOCK_TENANT_APIS.items():
+        env = {**os.environ, "MOCK_API_TOKEN": str(cfg["token"])}
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "main:app", "--port", str(cfg["port"])],
+            cwd=_MOCK_TENANTS_DIR / name,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        procs.append(proc)
+
+    try:
+        for name, cfg in MOCK_TENANT_APIS.items():
+            for _ in range(100):
+                try:
+                    resp = httpx.get(f"http://localhost:{cfg['port']}/health", timeout=0.5)
+                    if resp.status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"mock tenant API {name!r} never became healthy")
+        yield MOCK_TENANT_APIS
+    finally:
+        for proc in procs:
+            proc.terminate()
+        for proc in procs:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 @pytest_asyncio.fixture(autouse=True)
