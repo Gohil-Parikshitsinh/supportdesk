@@ -775,3 +775,29 @@ model-driven. Flagged here as the one place "streamed tokens" (the
 prompt's own wording for `message.delta`) doesn't literally mean
 model-streamed; Phase 5 or a later pass can swap in a real streaming
 `LLMClient` without changing this wire contract at all.
+
+## P4-006: `langgraph==0.2.76` pinned, not a newer 1.x -- the only version compatible with `langgraph-checkpoint-postgres`
+
+**Context**: `langgraph-checkpoint-postgres` (latest: 2.0.25) depends on
+`langgraph-checkpoint>=2.1.2,<3.0.0`. `langgraph>=1.3.0` requires
+`langgraph-checkpoint>=4.3.0`. There is no `langgraph-checkpoint-postgres`
+release compatible with any `langgraph` 1.x line as of this writing --
+confirmed by `uv add "langgraph>=1.3,<2.0"` failing resolution outright
+(not a sandbox network issue; a real upstream version gap between the
+two packages). Running the resolvable pair (`langgraph==0.2.76`,
+`langgraph-checkpoint-postgres==2.0.25`) logs one
+`DeprecationWarning: You're using incompatible versions of langgraph and
+checkpoint-postgres` at import time.
+
+**Decision**: Kept `langgraph>=0.2,<0.3` (resolves to 0.2.76) despite the
+warning. Verified the checkpointer actually works end-to-end regardless
+(`api/tests/test_agent_scenarios.py` exercises real `graph.ainvoke()`
+calls against the real Postgres checkpoint tables, all passing).
+
+**Reason**: The warning is langgraph-checkpoint-postgres's own internal
+version-string heuristic, not a real incompatibility for the one feature
+this project uses (checkpoint save/load keyed by thread_id) -- there is
+currently no newer combination of the two packages that resolves at all,
+so this is the only available pairing that supports Postgres
+checkpointing (the prompt's fixed choice) rather than the in-memory
+`MemorySaver`.

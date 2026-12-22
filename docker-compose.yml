@@ -41,6 +41,11 @@ services:
       # Phase 1: local-disk document storage + retrieval provider selection.
       STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
       RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
+      # --- Phase 4: agent core ---
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
     ports:
       - "8000:8000"
     volumes:

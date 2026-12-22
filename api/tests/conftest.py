@@ -11,6 +11,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
+from app.contracts.registry import get_llm
+from app.contracts.testing import FakeLLM
 from app.core.config import get_settings
 from app.main import app
 
@@ -121,3 +123,19 @@ async def tenant_factory(client: httpx.AsyncClient, admin_headers: dict[str, str
         }
 
     return _create
+
+
+@pytest.fixture
+def fake_llm() -> Iterator[FakeLLM]:
+    """The shared `FakeLLM` instance `get_llm()` returns (cached, process
+    -wide, since `LLM_PROVIDER=fake` in every test run -- see
+    api/.env/.github/workflows/ci.yml). Scenario tests set `.rules`/
+    `.default_rule` on it directly; reset to a blank slate before and
+    after each test so rules never leak across tests."""
+    llm = get_llm()
+    assert isinstance(llm, FakeLLM), "LLM_PROVIDER must be 'fake' for tests -- see api/.env"
+    llm.rules = []
+    llm.calls = []
+    yield llm
+    llm.rules = []
+    llm.calls = []

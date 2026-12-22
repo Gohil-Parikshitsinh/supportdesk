@@ -55,6 +55,10 @@ jobs:
       # (see docs/COORDINATION.md), fixed here to match what Phase 1's own
       # local .env already did.
       RETRIEVAL_FAKE_PROVIDERS: "true"
+      # Phase 4: every test/CI run uses the scripted FakeLLM -- no test
+      # ever calls a real LLM (see docs/DECISIONS.md and the prompt's own
+      # "Guardrails & Fallbacks").
+      LLM_PROVIDER: "fake"
 
     steps:
       - uses: actions/checkout@v4

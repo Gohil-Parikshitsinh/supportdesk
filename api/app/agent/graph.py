@@ -353,10 +353,22 @@ async def validate_node(deps: AgentDeps, state: AgentState) -> dict[str, Any]:
             "executed": False,
         }
     )
+
+    note = None
+    if verdict.verdict == "deny":
+        # Consumed by the next `plan` call (the deny -> plan edge) so the
+        # model doesn't just propose the identical denied call again --
+        # see `after_validate`.
+        note = (
+            f"The tool call {tool_name!r} you proposed was denied: {verdict.reason}. "
+            "Do not propose it again this turn; briefly explain to the customer that you "
+            "can't do that, without executing anything."
+        )
+
     return {
         "actions": actions,
         "tool_loop_count": state.get("tool_loop_count", 0) + 1,
-        "_validator_verdict": verdict.verdict,
+        "tool_result_note": note,
         "_step_detail": {"verdict": verdict.verdict, "rule": verdict.rule, "tool": tool_name},
     }
 

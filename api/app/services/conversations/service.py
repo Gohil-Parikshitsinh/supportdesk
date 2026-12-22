@@ -17,6 +17,7 @@ from app.agent.graph import AgentDeps, AgentState, build_graph
 from app.agent.integrations import get_active_config
 from app.contracts.models import ActionRecord, AgentEvent, Citation, TurnResult
 from app.contracts.registry import get_guardrails, get_handoff_service, get_llm, get_tracer
+from app.db.session import set_tenant_context
 from app.models.action import Action, ActionVerdict
 from app.models.conversation import Conversation, ConversationStatus
 from app.models.message import Message
@@ -160,11 +161,22 @@ async def run_turn(
         client_msg_id=client_msg_id,
     )
     session.add(user_message)
-    await session.flush()
+    # Commits (not just flushes) the conversation + user message now,
+    # *before* the graph runs -- `HandoffService.escalate()` (called from
+    # inside the graph's `handoff` node) opens its own separate session,
+    # and a row only `flush()`-ed in this one isn't visible to it yet (a
+    # foreign-key reference to an uncommitted conversation_id would
+    # simply fail). Also the right behavior on its own merits: the
+    # customer's message is durably stored even if the agent then fails.
+    await session.commit()
+    # SET LOCAL app.tenant_id is transaction-scoped (see
+    # app/db/session.py::set_tenant_context's own docstring) -- commit()
+    # just ended that transaction, so RLS would silently filter every
+    # later query on this session to zero rows unless re-applied here.
+    await set_tenant_context(session, tenant_id)
 
     handoff_service = get_handoff_service()
     if await handoff_service.is_bot_paused(tenant_id, conversation.id):
-        await session.commit()
         return _paused_turn_result(conversation.id, user_message.id)
 
     active_config = await get_active_config(session, tenant_id)
