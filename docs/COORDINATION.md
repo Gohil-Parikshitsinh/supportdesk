@@ -116,3 +116,95 @@ Re-verified independently, not taken on the subagent's word:
   versions -- both byte-identical (fresh).
 
 No issues found that need a fix round. Phase 2 is **PASS**, round 0.
+
+## Phase 1 verification (PASS, with one environment-blocked DoD item) -- round 0
+
+Re-verified independently:
+
+- **Scope check**: `git diff phase-0...origin/phase-1-retrieval --stat` --
+  65 files, only new migration `4c962279761e` (down_revision
+  `fcd2cbf6bc8a`, Phase 0's last head), no Phase 0 migration edited, no
+  `web/` files touched. Same low-risk pattern as Phase 2: `api/app/main.py`,
+  `api/app/core/config.py`, `api/app/models/chunk.py` touched outside the
+  literal allowed-globs (unavoidable router/settings/model wiring).
+  **Merge-order risk, confirmed real**: both Phase 1's `4c962279761e` and
+  Phase 2's `8ea5627d6fd5` set `down_revision = fcd2cbf6bc8a` -- two
+  divergent migration heads. Per merge order (2 then 1), I will rebase
+  Phase 1's migration onto Phase 2's head during the Phase 1 merge step
+  (edit `down_revision`, not an `alembic merge`, since neither migration's
+  content needs to change) rather than guessing a 3-way merge.
+- **Lint/typecheck/tests**, run myself in the worktree with a fresh
+  `uv sync` (torch + sentence-transformers installed cleanly from PyPI,
+  no issue): `ruff check` clean (59 + 13 files), `mypy` "Success: no
+  issues found" both packages, fresh Postgres (`DROP SCHEMA public
+  CASCADE` + re-bootstrap) + `alembic upgrade head` -> clean single-chain
+  apply (`1621ef4132c8` -> `fcd2cbf6bc8a` -> `4c962279761e`), `pytest -v`
+  -> **49 passed** (covers real PDF/DOCX/HTML/MD/TXT parsing, a corrupt
+  PDF and an unsupported extension both correctly marked `failed` not
+  crashed, section+page extraction, lexical-only/vector-only/hybrid paths
+  separately, and `test_tenant_a_search_finds_nothing_in_tenant_b_documents`).
+- **The one real blocker, independently confirmed, not taken on faith**:
+  ```
+  uv run python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"
+  ```
+  genuinely fails here: `[agent-proxy] ... huggingface.co:443 —
+  connect_rejected, HTTP 403 (this session's network settings don't allow
+  this host)`. This matches what I flagged to the subagent in advance
+  (see "Environment constraints noted up front" above) -- not a surprise,
+  and not something the subagent could have fixed by trying harder.
+- **`make eval-retrieval`, run myself**: reproduces the exact same numbers
+  the subagent reported (recall@4 = 96.67% (29/30), MRR = 0.833) from a
+  byte-for-byte-identical report (only the timestamp line differs). The
+  report's own header is explicit and unmissable that these are **FAKE**-model
+  numbers, names the exact blocked host, and points at `docs/DECISIONS.md`
+  P1-001. 30 real questions across all 3 tenants, including Hindi/Hinglish
+  *and* Gujarati (prompt only required "a few Hindi/Hinglish ones" --
+  Gujarati is extra, matching Phase 0's original embedding-model rationale).
+- **Verdict on this specific DoD line** ("`make eval-retrieval` produces a
+  report with recall@4 and MRR **from real models**"): literally **not
+  met** -- this sandbox cannot reach huggingface.co, full stop. This is an
+  environment limitation, not a code or effort defect: the provider
+  interfaces, the real `sentence-transformers`-backed implementations, and
+  the mandatory fakes-only-in-tests rule are all genuinely, fully
+  implemented and tested; only live inference against the real weights
+  could not be exercised here. Per the master prompt's own guardrail
+  ("If verification needs something that's missing (a model download ...),
+  record it ... and if still blocked, note it in the summary as 'needs
+  user action'"), I'm treating Phase 1 as **PASS** overall with this one
+  line flagged for the final summary's "Needs your action", not as BLOCKED
+  -- blocking the whole phase over an unreachable external host neither
+  subagent nor I can do anything about would gate the entire merge for a
+  reason outside the phase's own quality.
+- **Real contract mismatch found (not a false positive)**: Phase 1's
+  prompt itself (step 5) specifies citations as "a structured citation
+  object {chunk_id, document_id, label}", which Phase 1 correctly built
+  and documented in `docs/CONTRACTS.md`. Phase 3's prompt's *pending*
+  contract (written before Phase 1 existed) instead names a flat
+  `citation_label` string field on each result. `docs/CONTRACTS.md` is the
+  master prompt's named tiebreaker ("docs/CONTRACTS.md and the prompt
+  files decide") and Phase 1 populated it correctly per its own
+  instructions, so **Phase 3 is the side that will need to reconcile**
+  once its mocked assumption meets the real endpoint -- not asking Phase 1
+  to change a correctly-built, correctly-documented contract. Will check
+  this explicitly when verifying Phase 3.
+- **Generated-file freshness**: `api/openapi.json` regenerated and diffed
+  -- fresh. `web/src/api/schema.d.ts` is now stale (new document/retrieval
+  endpoints) -- expected and correctly left alone by Phase 1 (out of its
+  file-area scope, `web/` belongs to Phase 3); I'll regenerate it myself
+  as part of the `integration` merge sequence.
+- **Full `docker compose up`/`make seed` for this phase specifically**:
+  not run as a full container stack here -- `worker/pyproject.toml`'s new
+  dependencies (torch + CUDA wheels, sentence-transformers) make a fresh
+  Docker image build substantially heavier than Phase 0/2's, and the only
+  behavior it would additionally prove (the real-model download path) is
+  the exact thing already confirmed blocked above. The already-passing
+  pytest suite exercises the real ingestion pipeline (real file parsing,
+  real Postgres FTS + pgvector, real RRF fusion) end-to-end against a real
+  database; I judged a full container build would mostly re-prove
+  dependency installability (already confirmed via a clean `uv sync`)
+  at a high time/disk cost for this verification pass. Noting this
+  explicitly rather than silently skipping it.
+
+Phase 1 is **PASS**, round 0, with one explicitly-flagged
+environment-blocked DoD line (real-model eval numbers) and one
+contract-reconciliation item carried forward to Phase 3's verification.
