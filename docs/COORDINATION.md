@@ -340,3 +340,69 @@ three merges, not assumed from any single phase's own report)**:
   (succeeds), `pnpm run e2e` (**15/15** Playwright, smoke + accessibility).
 - `widget`: fresh `pnpm install`, `pnpm run build`, `pnpm run size` ->
   **4.2 KB gzipped** (budget 60 KB).
+
+## Integration checks (step 6) -- real findings from running the whole stack together
+
+Brought up the full merged stack from clean (`docker volume rm` +
+`docker compose up -d`, all 6 app images rebuilt from the merged
+`integration` code): all 8 services (postgres, redis, api, worker, web,
+3 mock-tenant APIs) healthy. `make seed` ran end-to-end: 3 tenants
+created, each with 4 seed documents uploaded, a tool imported/enabled/
+secured, a config uploaded+activated, a webhook registered.
+
+- **One real tool call, live, on the merged stack**: `call_tool` against
+  the real `kapda-co-mock` container with a real seeded order
+  (`KC-1001`) -> `201 {"refund_id": "RF-...", ...}`.
+- **One real, transient anomaly, investigated, not a security issue**:
+  during `make seed`, QuickLend's *first* document upload (right after
+  its tenant was created) got a one-off `401 Invalid API key` with the
+  freshly-minted admin key; the next three uploads with the *same* key
+  succeeded immediately after. Retried the exact same upload manually
+  with the same key -> `202` (succeeded). Attempted to reproduce with 3
+  more fresh tenants x 4 uploads each (12 attempts) immediately after --
+  **zero repeats**. Not caught by 89+14 automated test runs across every
+  verification pass in this session. Given it fails *closed* (rejects a
+  valid key rather than ever accepting an invalid one) and didn't
+  reproduce under a direct retry, I'm recording it as an observed,
+  non-reproducing anomaly rather than a diagnosed bug -- most likely a
+  brief resource/scheduling hiccup in this sandbox during a period of
+  heavy concurrent container activity, not a logic defect. Flagged in
+  the final summary as worth a second look if it ever recurs with a
+  reproducible pattern.
+- **New, more precise finding on the already-known P1-001 limitation**:
+  the API's `/v1/retrieval/search` endpoint *does* have a working
+  `RETRIEVAL_FAKE_PROVIDERS` override (confirmed: with it set, `/v1/retrieval/search`
+  runs against fakes with no error). The **worker's real ingestion task**
+  (`worker/worker/ml/registry.py::get_embedding_provider()`) has **no such
+  override** -- it unconditionally constructs the real
+  `Bgem3EmbeddingProvider`, by design (tests get fakes only by injecting
+  them directly as a function parameter, never through this flag, since
+  real ingestion is deliberately never faked in any deployed code path).
+  Consequence, confirmed live: in this sandbox, a document uploaded
+  through the real `docker compose` worker can **never** reach `ready`
+  -- it retries against `huggingface.co`, which is blocked, and
+  eventually will be marked `failed` after exhausting retries. This
+  specific item of Phase 1's Definition of Done
+  ("Uploading each seed document reaches status 'ready'...") was only
+  ever verified at the pytest level (which injects fakes directly,
+  bypassing the real Celery task), not through the actual deployed
+  worker + `make seed` + real HTTP flow, in either Phase 1's own
+  verification or mine. This is a sharper, more complete statement of
+  the same root cause (P1-001) already disclosed for the API's query-time
+  path -- not a new or different defect, but the full picture was
+  incomplete until this integration-level test. No fix attempted here
+  (would mean choosing a provider-selection design for Phase 1's
+  ingestion path, which is feature-code scope belonging to that phase,
+  not this orchestrator's).
+- Cross-tenant isolation re-confirmed live on the merged stack (not just
+  via pytest): queried `/v1/documents` with QuickLend's key and with
+  Kapda & Co's key -- each saw only its own 4 documents.
+- Did not attempt to flip Phase 3's `VITE_USE_MOCKS_*` flags and rerun
+  its Playwright suite against the real merged backend end-to-end in
+  this pass (that would mean reconciling the already-catalogued
+  `citation` vs `citation_label` and other pending-type mismatches in
+  Phase 3's hooks first, which is feature code, not something this
+  orchestrator role should write -- see the master prompt's own Tool
+  Guidelines). The mismatches needed for that are fully catalogued above
+  (Phase 1/Phase 3 verification entries) so whoever picks this up next
+  has the exact list rather than having to rediscover it.
