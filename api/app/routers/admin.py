@@ -5,6 +5,7 @@ from app.core.auth import require_platform_admin
 from app.core.errors import AppError
 from app.db.session import get_db
 from app.schemas.api_key import ApiKeyCreatedResponse
+from app.schemas.common import error_responses
 from app.schemas.tenant import TenantCreatedResponse, TenantCreateRequest, TenantResponse
 from app.services.api_keys import issue_api_key
 from app.services.tenants import create_tenant, get_tenant_by_slug
@@ -17,6 +18,7 @@ router = APIRouter(prefix="/v1/admin", tags=["admin"])
     response_model=TenantCreatedResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_platform_admin)],
+    responses=error_responses(401, 409),
 )
 async def create_tenant_endpoint(
     body: TenantCreateRequest, session: AsyncSession = Depends(get_db)

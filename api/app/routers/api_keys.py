@@ -8,12 +8,18 @@ from app.core.errors import AppError
 from app.core.security import ADMIN_SCOPE
 from app.db.session import get_db
 from app.schemas.api_key import ApiKeyCreatedResponse, ApiKeyCreateRequest, ApiKeyResponse
+from app.schemas.common import error_responses
 from app.services.api_keys import get_api_key, issue_api_key, list_api_keys, revoke_api_key
 
 router = APIRouter(prefix="/v1/api-keys", tags=["api-keys"])
 
 
-@router.post("", response_model=ApiKeyCreatedResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ApiKeyCreatedResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(401, 403),
+)
 async def create_api_key(
     body: ApiKeyCreateRequest,
     auth: AuthContext = Depends(require_scope(ADMIN_SCOPE)),
@@ -32,7 +38,7 @@ async def create_api_key(
     )
 
 
-@router.get("", response_model=list[ApiKeyResponse])
+@router.get("", response_model=list[ApiKeyResponse], responses=error_responses(401, 403))
 async def list_api_keys_endpoint(
     auth: AuthContext = Depends(require_scope(ADMIN_SCOPE)),
     session: AsyncSession = Depends(get_db),
@@ -41,7 +47,11 @@ async def list_api_keys_endpoint(
     return [ApiKeyResponse.model_validate(k) for k in keys]
 
 
-@router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{key_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(401, 403, 404),
+)
 async def revoke_api_key_endpoint(
     key_id: uuid.UUID,
     auth: AuthContext = Depends(require_scope(ADMIN_SCOPE)),

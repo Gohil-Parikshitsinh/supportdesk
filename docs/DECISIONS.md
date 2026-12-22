@@ -140,3 +140,39 @@ what a pooled connection's custom GUC history looks like.
 unconditionally, instead of only on a connection's very first use, which
 would be fragile and essentially impossible to rely on once connection
 pooling is in play.
+
+## D-006: shadcn/ui components added by hand, not via its CLI
+
+**Context**: `pnpm dlx shadcn@latest init` calls out to `ui.shadcn.com`
+to resolve its registry/template, and that host is not on this
+environment's network allowlist (confirmed: the proxy returned
+`connect_rejected, HTTP 403` for `ui.shadcn.com:443`).
+
+**Decision**: Added the shadcn/ui project conventions by hand instead:
+`web/components.json` (the same config the CLI would generate), `src/lib/
+utils.ts` (`cn()`), Tailwind v4 CSS variables matching shadcn's default
+"new-york"/neutral theme in `src/index.css`, and `src/components/ui/{button,
+card,input,label,badge}.tsx` written to match shadcn's own published
+(MIT-licensed) component source exactly, so a real `shadcn add <component>`
+run later, once the host is reachable, slots in without conflicting.
+
+**Reason**: Matches the well-known-alternative guardrail: the actual
+components are standard, auditable, and file-identical to what the CLI
+installs; only the network fetch step was unavailable here.
+
+## D-007: TypeScript pinned to 5.x in `web/`, not the newer 7.x line
+
+**Context**: `pnpm create vite` on this date resolved `typescript@~7.1.2`
+by default. `openapi-typescript` (needed for `pnpm gen:api`, see
+docs/CONTRACTS.md) crashed on it: `Cannot read properties of undefined
+(reading 'createKeywordTypeNode')` inside its `ts.factory` usage --
+TypeScript 7's restructured internals aren't yet compatible with tools
+that reach into the classic `typescript` package's JS compiler API.
+
+**Decision**: Pinned `typescript` to `^5` (resolved: `5.9.3`) in
+`web/package.json` instead.
+
+**Reason**: A well-known, stable alternative that every tool in the stack
+(`tsc`, `openapi-typescript`, Vite's type-checking) is written against;
+5.x is still fully "TypeScript strict mode" per the Phase 0 requirement,
+and resolves the crash without patching a third-party tool.
