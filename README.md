@@ -5,21 +5,28 @@ upload policy documents and define tone, permitted actions, refund limits
 and escalation rules in YAML; an AI agent answers their customers with
 citations and calls the tenant's backend APIs under a policy validator.
 
-**This repository currently implements Phase 0 only: the foundation.**
-Schema, tenant isolation, auth, API contracts, a typed frontend skeleton,
-and the dev/CI pipeline. There is no agent, retrieval, ingestion, LLM
-calls, or real product UI yet -- see `docs/ARCHITECTURE.md` for the full
-scope statement and `docs/CONTRACTS.md` for the message contracts later
+**Phase 0** built the foundation: schema, tenant isolation, auth, API
+contracts, a typed frontend skeleton, and the dev/CI pipeline. **Phase 1
+(this branch) adds retrieval**: document upload/ingestion, chunking,
+embeddings, hybrid (lexical + vector) search with reranking, and
+citations -- see "Phase 1: Retrieval" below. There is still no agent
+loop or LLM calls, and no real product UI beyond the health/me
+smoke-test page -- see `docs/ARCHITECTURE.md` for the full scope
+statement and `docs/CONTRACTS.md` for the message contracts later
 phases will use.
 
 ## Repository layout
 
 ```
 api/            FastAPI app (app/core, app/db, app/models, app/schemas,
-                app/routers, app/services), Alembic migrations, pytest suite
-worker/         Celery app skeleton + tenant-context helper (no real tasks yet)
+                app/routers, app/services incl. documents/ingestion/retrieval),
+                Alembic migrations, pytest suite
+worker/         Celery app: tenant-context helper, ingestion pipeline
+                (worker/ingestion/), real embedding/reranker models (worker/ml/)
 web/            Vite + React + TypeScript (strict) frontend
 mock-tenants/   Placeholder for Phase 1+ sample tenant fixtures
+seed/docs/      Phase 1 seed policy documents per demo tenant (`make seed` uploads them)
+eval/retrieval/ Phase 1 retrieval evaluation set + harness (`make eval-retrieval`)
 infra/postgres/ Bootstrap SQL: pgvector extension + the two DB roles
 docs/           ARCHITECTURE.md, DECISIONS.md, CONTRACTS.md
 docker-compose.yml, Dockerfile, web/Dockerfile, Makefile, .env.example
@@ -58,8 +65,9 @@ host, so `cd api && uv run pytest` works whether or not you also use
 | `make lint` | ruff (api, worker) + oxlint (web) |
 | `make typecheck` | mypy --strict (api, worker) + `tsc -b` (web) |
 | `make gen-api` | Regenerates `api/openapi.json`, then `web/src/api/schema.d.ts` from it |
-| `make seed` | Creates the 3 demo tenants via the real admin API (idempotent) |
+| `make seed` | Creates the 3 demo tenants via the real admin API (idempotent), then uploads each tenant's `seed/docs/` files |
 | `make logs` | Tails all compose service logs |
+| `make eval-retrieval` | Runs `eval/retrieval/questions.yaml` against a fresh set of ingested tenants and writes `eval/retrieval/report.md` (recall@4, MRR) |
 
 ## How tenant isolation works
 
@@ -104,6 +112,50 @@ around in the RLS policy itself; see `docs/DECISIONS.md` D-005), and
 keys stored only as SHA-256 hashes). Full reasoning:
 `docs/ARCHITECTURE.md` ("Tenant isolation model") and `docs/DECISIONS.md`
 (D-001 through D-005).
+
+## Phase 1: Retrieval
+
+Businesses upload policy documents (PDF/DOCX/HTML/Markdown/plain text,
+max 20 MB) which are parsed, chunked by heading (~500 tokens, 15%
+overlap, sentence-safe), embedded, and made searchable with hybrid
+(lexical + vector) retrieval and reranking -- the foundation the Phase 4
+agent will answer customer questions with, citations included.
+
+- `POST /v1/documents` (multipart, admin-scope key) -> `202` with
+  `{id, filename, status: "uploaded"}`; enqueues the `ingest_document`
+  Celery task. `GET /v1/documents` (paginated), `GET`/`DELETE
+  /v1/documents/{id}`. Re-uploading a filename that already exists for a
+  tenant replaces it in place (old chunks are dropped, new ones take
+  their place) rather than creating a duplicate.
+- The ingestion task parses the file (PyMuPDF for PDF, keeping page
+  numbers; python-docx; BeautifulSoup for HTML; plain read for
+  md/txt), chunks it by heading path, embeds each chunk, and inserts
+  `chunks` rows (`section`, `page`, 1024-dim `embedding`), or marks the
+  document `failed` with a readable error (never crashes the worker).
+- `POST /v1/retrieval/search` (admin-scope only -- widget keys get
+  `403`) is a "search playground": runs Postgres full-text search
+  (`'simple'` config, so Hindi/Gujarati tokens aren't stemmed away) and
+  pgvector HNSW cosine search concurrently, fuses them with Reciprocal
+  Rank Fusion (k=60), reranks the result, and returns cited chunks
+  (`"Refund Policy §3.2, p.4"`-style labels). The underlying
+  `app.services.retrieval.service.search()` function is what the Phase 4
+  agent will call directly, in-process.
+- Everything above is RLS-tenant-scoped like every other table (see
+  "How tenant isolation works") -- proven in `api/tests/` with a test
+  where tenant A searches for text that exists only in tenant B's
+  documents and gets zero results.
+- `BAAI/bge-m3` (embeddings) and `BAAI/bge-reranker-v2-m3` (reranker)
+  are the fixed model choices, behind `EmbeddingProvider`/`Reranker`
+  interfaces so a different provider can be swapped in by config; tests
+  and CI always use deterministic fakes, never a downloaded model (see
+  `docs/DECISIONS.md` P1-001 for why this sandbox's own
+  `eval/retrieval/report.md` run also had to use the fakes).
+- `seed/docs/<tenant>/` has 3-4 realistic policy documents per demo
+  tenant (`kapda-co`, `carefirst-clinic`, `quicklend`), at least one PDF
+  each with numbered sections; `make seed` uploads them after creating
+  each tenant. `eval/retrieval/questions.yaml` (30 questions, 10 per
+  tenant, including Hindi/Hinglish/Gujarati ones) and `make
+  eval-retrieval` measure recall@4/MRR against them.
 
 ## Design decisions & architecture
 

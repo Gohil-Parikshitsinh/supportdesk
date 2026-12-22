@@ -86,3 +86,78 @@ endpoint, wrapped in `WebhookEventEnvelope` (`event`, `occurred_at`,
   (`action_id`, `conversation_id`, `tool_name`, `verdict`, `result`)
 - `conversation.closed` -> `ConversationClosedEvent`
   (`conversation_id`, `closed_reason`)
+
+## Phase 1: Retrieval
+
+### HTTP endpoints
+
+| Method | Path                      | Auth                  | Notes |
+|--------|---------------------------|------------------------|-------|
+| POST   | `/v1/documents`           | API key, scope `admin` | Multipart upload (pdf/docx/html/md/txt, max 20MB); `202` with `{id, filename, status: "uploaded"}`; enqueues `ingest_document` |
+| GET    | `/v1/documents`           | API key, scope `admin` | Paginated (`limit`, `offset`) |
+| GET    | `/v1/documents/{id}`      | API key, scope `admin` | 404 if it belongs to another tenant |
+| DELETE | `/v1/documents/{id}`      | API key, scope `admin` | Deletes the row (chunks cascade via FK), the stored file, writes `audit_log` |
+| POST   | `/v1/retrieval/search`    | API key, scope `admin` | `{query, top_k?, rerank_top_n?}` -> cited hybrid-search results; `403` for widget-scope keys |
+
+### `search()` and `RetrievedChunk`
+
+`app/services/retrieval/service.py::search(tenant_id, query, top_k=8,
+rerank_top_n=4, embedding_provider, reranker) -> list[RetrievedChunk]`
+is the function both `POST /v1/retrieval/search` and the future Phase 4
+agent call (in-process, not over HTTP). `RetrievedChunk`
+(`app/schemas/retrieval.py`):
+
+```json
+{
+  "chunk_id": "uuid",
+  "document_id": "uuid",
+  "filename": "refund-policy.pdf",
+  "section": "3. Refund Process > 3.2 International returns",
+  "page": 4,
+  "content": "...",
+  "lexical_rank": 1,
+  "vector_rank": 3,
+  "rrf_score": 0.0318,
+  "rerank_score": 0.91
+}
+```
+
+`lexical_rank`/`vector_rank` are `null` when the chunk only appeared in
+the other retrieval path. Fusion is Reciprocal Rank Fusion (k=60);
+reranking runs on the fused top `top_k`, and the final list is the top
+`rerank_top_n` by `rerank_score`.
+
+### Citation shape
+
+`app/services/retrieval/citations.py::citation_for(...)` turns a
+`RetrievedChunk` into the structured citation object stored in
+`messages.citations` (jsonb array) and referenced by `WSCitation`
+above -- `label` is a human-readable string
+(`format_citation()`, e.g. `"Refund Policy §3.2, p.4"`), derived from
+the document's filename (title-cased) plus the chunk's `section`'s
+leaf heading number (if any) and `page` (if any):
+
+```json
+{
+  "chunk_id": "uuid",
+  "document_id": "uuid",
+  "label": "Refund Policy §3.2, p.4"
+}
+```
+
+`POST /v1/retrieval/search`'s response wraps each `RetrievedChunk` with
+its `citation` under this shape (`RetrievedChunkOut` in
+`app/schemas/retrieval.py`).
+
+### Lexical retrieval and BM25
+
+`chunks.tsv` is `to_tsvector('simple', content)` (not `'english'` --
+see `docs/DECISIONS.md` P1-003), ranked with `ts_rank_cd`. This is a
+reasonable approximation of BM25-style ranking but is **not** BM25:
+`ts_rank_cd` does not implement BM25's term-frequency saturation or
+document-length normalization formula, and `'simple'` does no
+stemming/stopword removal at all (not even for English) -- the
+multilingual requirement (no mangling Hindi/Gujarati tokens) is
+prioritized over the ranking-quality gains `'english'` would give for
+English-only content. Reranking is expected to recover most of the
+resulting precision loss.
