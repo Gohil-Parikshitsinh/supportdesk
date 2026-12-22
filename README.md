@@ -111,3 +111,82 @@ See `docs/ARCHITECTURE.md` for the full system design and
 `docs/DECISIONS.md` for every non-obvious choice made along the way
 (including environment-specific workarounds needed to validate this
 in a network-restricted sandbox, each marked as such).
+
+<!-- Phase 3 -->
+
+## Phase 3: Frontend (dashboard, handoff inbox, chat playground, widget)
+
+This phase builds the React dashboard (`web/`) and an embeddable chat
+widget (`widget/`, new), against the real Phase 0 API for `/health`,
+`/ready`, `/v1/me` and `/v1/api-keys`, and against typed MSW mocks for
+everything Phase 1/2/4/5 haven't merged yet. See `docs/DESIGN.md` for
+the full design plan, `docs/screenshots/` for every screen in light and
+dark mode, and `docs/DECISIONS.md` (P3-001 onward) for the reasoning.
+
+### Running the dashboard
+
+```bash
+cd web
+pnpm install
+pnpm dev            # http://localhost:5173 -- VITE_USE_MOCKS=true by default (web/.env)
+```
+
+With `VITE_USE_MOCKS=true` (the committed default), the whole dashboard
+works standalone -- no `make up`, no database, no running `api/` --
+including `/health`/`/v1/me`/`/v1/api-keys`, which are mocked too for
+this convenience (MSW intercepts the network either way; nothing in the
+app's own code is mock-aware). Sign in with one of the three demo
+tenants' admin keys:
+
+```
+sd_live_demo_kapda_co_0000000000
+sd_live_demo_carefirst_0000000000
+sd_live_demo_quicklend_0000000000
+```
+
+### Switching to a real backend as phases merge
+
+Each pending group has its own flag, independent of the others, so one
+backend phase can merge and go live without waiting for the rest
+(`web/.env.example` lists them all):
+
+```bash
+# e.g. Phase 2 (config/tools/webhooks) has merged; point just that group
+# at the real api/ (make up it first) while everything else stays mocked:
+VITE_USE_MOCKS=true
+VITE_USE_MOCKS_CONFIG=false
+VITE_USE_MOCKS_TOOLS=false
+VITE_USE_MOCKS_WEBHOOKS=false
+```
+
+Once every group is real, set `VITE_USE_MOCKS=false` and remove the
+per-group overrides.
+
+### Testing
+
+```bash
+cd web
+pnpm run test          # Vitest: component/hook unit tests
+pnpm run lint           # oxlint
+pnpm run typecheck      # tsc -b
+pnpm run build          # tsc -b && vite build
+pnpm run e2e            # Playwright smoke + accessibility (builds + previews
+                        #   web on :4173 and the widget demo on :4174 for you)
+pnpm run screenshots    # regenerates docs/screenshots/
+```
+
+### The embeddable widget
+
+```bash
+cd widget
+pnpm install
+pnpm run build   # dist/widget.js -- single script, ~4.3 KB gzipped (budget: 60 KB)
+pnpm run size     # enforces the budget
+pnpm run serve:demo   # http://localhost:4174/demo.html -- a fake storefront with
+                      #   the widget installed via data-mock="true" (no backend needed)
+```
+
+A real install drops `data-mock` and uses a public widget key:
+`<script src=".../widget.js" data-key="sd_pub_..." data-api-base="https://your-tenant.example.com"></script>`.
+Never put an admin key (`sd_live_...`) on a public page -- only
+`sd_pub_...` widget keys, which the dashboard's API keys screen issues.

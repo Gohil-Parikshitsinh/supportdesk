@@ -1,4 +1,4 @@
-.PHONY: up down migrate test lint typecheck gen-api seed logs
+.PHONY: up down migrate test lint typecheck gen-api seed logs web-test e2e widget-build widget-size screenshots
 
 up:
 	docker compose up -d --build
@@ -32,3 +32,20 @@ seed:
 
 logs:
 	docker compose logs -f
+
+# --- Phase 3 ---
+
+web-test:
+	cd web && pnpm run test
+
+e2e:
+	cd web && pnpm run e2e
+
+widget-build:
+	cd widget && pnpm run build
+
+widget-size:
+	cd widget && pnpm run size
+
+screenshots:
+	cd web && pnpm run screenshots
