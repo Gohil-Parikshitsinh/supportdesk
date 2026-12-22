@@ -838,3 +838,46 @@ https://github.com/Gohil-Parikshitsinh/supportdesk/pull/2#issuecomment-796963274
 
 **Verdict: APPROVE-WITH-NOTES. Held, not merged** -- per the fixed merge
 order (5 -> 6 -> 7 -> UI), Phase 6 must merge before this one does.
+
+## UI (Product) -- review round 1: BLOCKED (narrowly), fix requested
+
+PR #3 (`phase-ui-product` -> `integration`, 135 files, all within
+`web/`/`widget/`/`docs/` -- confirmed). Per the master prompt's
+requirement, UI review uses a separate, fresh reviewer subagent with no
+exposure to the UI subagent's own work process or self-reported scores,
+scoring every screen blind against the 10-line rubric from its own
+Playwright screenshots (375px/1440px, light/dark, real interaction --
+uploads, searches, chat sends, dialogs, focus/hover), only reading
+`docs/DESIGN.md`'s own claimed scores afterward to compare.
+
+Result: 14 of 15 screens pass (every rubric line >=4), matching or
+exceeding the PR's own claims; quality gates all independently
+reproduced exactly as claimed (Vitest 42/42, Playwright+axe 29/29 with
+zero serious/critical violations, `tsc` clean, lint 0 errors, widget
+bundle 4.8KB gzipped against a 60KB budget).
+
+One screen fails: **Handoff inbox**, Polish = 3/5 (blocking). A
+hardcoded `"Rs5,000"`/`"Rs2,000"` string in `web/src/mocks/
+fixtures.ts:512` bypasses the app's own correct `formatINR()` helper
+(`web/src/lib/format.ts`), producing "Rs" instead of "₹" -- a direct
+violation of the rubric's explicit Indian-currency-formatting
+requirement. Confirmed in light+dark, 375px+1440px. The same hardcoded
+string is reused in Overview's "top escalation reasons"/"recent
+handoffs" widgets (currently non-blocking there at 4/4, but it's the
+same root cause and should be fixed in the same pass). Two further
+non-blocking notes from the independent review: Overview's stat-card
+deltas are colored by direction rather than by goodness (a falling
+conversation count shows red, which isn't inherently bad); Conversations
+page has an "Escalated" vs "handoff" terminology mismatch between its
+filter tabs and its status badges.
+
+**Verdict: fix round 1 requested** (of a maximum of 2 before this track
+is marked BLOCKED per the master prompt's own guardrail). Sent back to
+the UI subagent with a narrow, precise scope: fix the one hardcoded
+currency string (and its Overview duplicate) to use `formatINR()`,
+re-screenshot and re-score Handoff inbox and Overview specifically, and
+optionally address the two non-blocking notes if time allows without
+touching anything outside their already-approved file areas. Not
+merging PR #3 yet regardless -- it is also third in the fixed merge
+order (5 -> 6 -> 7 -> UI), behind the still-unmerged Phase 6 and the
+approved-but-held Phase 7.
