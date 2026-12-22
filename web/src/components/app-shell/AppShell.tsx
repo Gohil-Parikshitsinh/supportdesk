@@ -3,6 +3,7 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom'
 
 import { Sidebar } from '@/components/app-shell/Sidebar'
 import { Topbar } from '@/components/app-shell/Topbar'
+import { CommandPalette } from '@/components/common/CommandPalette'
 import { useAuth } from '@/hooks/useAuth'
 
 export function AppShell() {
@@ -20,6 +21,7 @@ export function AppShell() {
 
   return (
     <div className="flex h-screen">
+      <CommandPalette />
       {/* Mobile (<768px): the sidebar becomes an off-canvas drawer over a
           dimmed backdrop, opened by Topbar's menu button -- at md: and up
           it's always visible as a static column (see Sidebar.tsx). */}

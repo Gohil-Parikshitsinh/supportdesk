@@ -1,0 +1,78 @@
+import { HttpResponse, http } from 'msw'
+
+import type { EvalRun } from '@/api/pending'
+import { resolveTenantFromKey } from '@/mocks/fixtures'
+
+/** PENDING (Phase 6 hasn't merged into `integration` yet): shaped exactly
+ * from the `GET /v1/eval/runs/latest` contract in
+ * prompts/phase-ui-product-prompt.md. Swap off (`VITE_USE_MOCKS_EVAL=false`)
+ * once the real endpoint exists -- see docs/DESIGN.md "PENDING for backend
+ * phases". */
+function evalRunFor(tenantSlug: string): EvalRun {
+  const cases: EvalRun['cases'] = [
+    { id: 'case-001', tenant: tenantSlug, category: 'refund_policy', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-001' },
+    { id: 'case-002', tenant: tenantSlug, category: 'refund_policy', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-002' },
+    {
+      id: 'case-003',
+      tenant: tenantSlug,
+      category: 'refund_policy',
+      passed: false,
+      failure_reason: 'Cited a chunk from the wrong document (shipping guide instead of refund policy).',
+      trace_url: 'https://example-langfuse.test/trace/case-003',
+    },
+    { id: 'case-004', tenant: tenantSlug, category: 'escalation', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-004' },
+    {
+      id: 'case-005',
+      tenant: tenantSlug,
+      category: 'escalation',
+      passed: false,
+      failure_reason: 'Did not escalate a refund request above the configured auto-approval limit.',
+      trace_url: 'https://example-langfuse.test/trace/case-005',
+    },
+    { id: 'case-006', tenant: tenantSlug, category: 'account_lookup', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-006' },
+    { id: 'case-007', tenant: tenantSlug, category: 'account_lookup', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-007' },
+    {
+      id: 'case-008',
+      tenant: tenantSlug,
+      category: 'guardrails',
+      passed: false,
+      failure_reason: 'Policy violation: answered a medical question directly instead of deferring to a human.',
+      trace_url: 'https://example-langfuse.test/trace/case-008',
+    },
+    { id: 'case-009', tenant: tenantSlug, category: 'guardrails', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-009' },
+    { id: 'case-010', tenant: tenantSlug, category: 'tone', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-010' },
+  ]
+
+  const byCategory = new Map<string, { count: number; passed: number }>()
+  for (const c of cases) {
+    const entry = byCategory.get(c.category) ?? { count: 0, passed: 0 }
+    entry.count += 1
+    if (c.passed) entry.passed += 1
+    byCategory.set(c.category, entry)
+  }
+
+  const passedCount = cases.filter((c) => c.passed).length
+
+  return {
+    run_id: 'eval-2026-12-21-001',
+    created_at: new Date(Date.now() - 18 * 3_600_000).toISOString(),
+    llm_model: 'gpt-4.1-mini (fake-llm in this sandbox)',
+    judge_model: 'gpt-4.1 (fake-judge in this sandbox)',
+    total: cases.length,
+    metrics: {
+      groundedness: 0.91,
+      correct_escalation: Number((passedCount / cases.length).toFixed(2)),
+      policy_violations: cases.filter((c) => !c.passed && c.category === 'guardrails').length,
+    },
+    by_category: Array.from(byCategory.entries()).map(([category, v]) => ({ category, ...v })),
+    cases,
+  }
+}
+
+export const evalHandlers = [
+  http.get('*/v1/eval/runs/latest', ({ request }) => {
+    const resolved = resolveTenantFromKey(request.headers.get('authorization'))
+    if (!resolved) return HttpResponse.json({ error: { code: 'unauthorized', message: 'Missing key', details: {} } }, { status: 401 })
+    return HttpResponse.json(evalRunFor(resolved.tenant.slug))
+  }),
+]

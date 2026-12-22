@@ -1,9 +1,13 @@
-import { AlertTriangleIcon } from 'lucide-react'
+import { ActivityIcon, AlertTriangleIcon } from 'lucide-react'
+import * as React from 'react'
 
+import { openCommandPalette } from '@/components/common/CommandPalette'
 import { CopyButton } from '@/components/common/CopyButton'
+import { DateRangePicker, rangeForPreset, type DateRangePreset } from '@/components/common/DateRangePicker'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ErrorState } from '@/components/common/ErrorState'
-import { DocumentStatusBadge, VerdictBadge } from '@/components/common/StatusBadge'
+import { StatCard } from '@/components/common/StatCard'
+import { DocumentStatusBadge, HandoffStatusBadge, VerdictBadge } from '@/components/common/StatusBadge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,7 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useTheme } from '@/hooks/useTheme'
 
-import type { DocumentStatus, Verdict } from '@/api/pending'
+import type { DocumentStatus, HandoffStatus, Verdict } from '@/api/pending'
 
 // Explicit class strings (not interpolated) so Tailwind's static source
 // scan can see and generate each one -- a template-literal `bg-${name}`
@@ -37,6 +41,20 @@ const COLOR_TOKENS = [
 
 const STATUS_TOKENS: DocumentStatus[] = ['uploaded', 'processing', 'ready', 'failed']
 const VERDICT_TOKENS: Verdict[] = ['allow', 'deny', 'escalate']
+const HANDOFF_STATUS_TOKENS: HandoffStatus[] = ['open', 'claimed', 'resolved']
+
+function DateRangePickerDemo() {
+  const [preset, setPreset] = React.useState<DateRangePreset>('14')
+  const range = rangeForPreset(preset)
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <DateRangePicker value={preset} onChange={setPreset} />
+      <span className="text-muted-foreground text-sm">
+        {range.from} &rarr; {range.to}
+      </span>
+    </div>
+  )
+}
 
 function ColorSwatch({ name, className }: { name: string; className: string }) {
   return (
@@ -83,6 +101,33 @@ export function StyleguidePage() {
             <VerdictBadge key={verdict} verdict={verdict} />
           ))}
         </div>
+        <div className="flex flex-wrap gap-2">
+          {HANDOFF_STATUS_TOKENS.map((status) => (
+            <HandoffStatusBadge key={status} status={status} />
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Stat card</h2>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <StatCard icon={ActivityIcon} label="Conversations" value="492" change={-0.14} />
+          <StatCard icon={ActivityIcon} label="Escalations" value="68" change={-0.04} goodDirection="down" />
+          <StatCard icon={ActivityIcon} label="Tool calls" value="1,093" change={null} />
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Date range picker</h2>
+        <DateRangePickerDemo />
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Command palette</h2>
+        <CardDescription>Jump to any screen -- Cmd/Ctrl+K anywhere in the app, or the button below.</CardDescription>
+        <Button variant="outline" onClick={openCommandPalette}>
+          Open command palette
+        </Button>
       </section>
 
       <section className="space-y-3">

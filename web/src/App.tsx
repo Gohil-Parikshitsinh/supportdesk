@@ -2,6 +2,7 @@ import * as React from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 
 import { AppShell } from '@/components/app-shell/AppShell'
+import { LandingPage } from '@/pages/LandingPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { SignInPage } from '@/pages/SignInPage'
 
@@ -10,6 +11,7 @@ import { SignInPage } from '@/pages/SignInPage'
 // bundle -- lazy-loading every page keeps the initial sign-in/shell
 // bundle small regardless of which screen a tenant lands on first.
 const OverviewPage = React.lazy(() => import('@/pages/OverviewPage').then((m) => ({ default: m.OverviewPage })))
+const EvalPage = React.lazy(() => import('@/pages/EvalPage').then((m) => ({ default: m.EvalPage })))
 const KnowledgeBasePage = React.lazy(() => import('@/pages/KnowledgeBasePage').then((m) => ({ default: m.KnowledgeBasePage })))
 const ConfigPage = React.lazy(() => import('@/pages/ConfigPage').then((m) => ({ default: m.ConfigPage })))
 const ToolsPage = React.lazy(() => import('@/pages/ToolsPage').then((m) => ({ default: m.ToolsPage })))
@@ -32,11 +34,12 @@ export function App() {
     <BrowserRouter>
       <React.Suspense fallback={<PageFallback />}>
         <Routes>
+          <Route path="/" element={<LandingPage />} />
           <Route path="/sign-in" element={<SignInPage />} />
           <Route path="/styleguide" element={<StyleguidePage />} />
 
           <Route element={<AppShell />}>
-            <Route index element={<OverviewPage />} />
+            <Route path="/overview" element={<OverviewPage />} />
             <Route path="/knowledge-base" element={<KnowledgeBasePage />} />
             <Route path="/config" element={<ConfigPage />} />
             <Route path="/tools" element={<ToolsPage />} />
@@ -45,6 +48,7 @@ export function App() {
             <Route path="/conversations" element={<ConversationsPage />} />
             <Route path="/conversations/:id" element={<ConversationDetailPage />} />
             <Route path="/handoffs" element={<HandoffsPage />} />
+            <Route path="/eval" element={<EvalPage />} />
             <Route path="/playground" element={<PlaygroundPage />} />
           </Route>
 
