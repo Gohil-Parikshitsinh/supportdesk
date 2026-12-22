@@ -33,8 +33,14 @@ export const documentHandlers = [
 
     const formData = await request.formData()
     const file = formData.get('file')
-    const filename = file instanceof File ? file.name : 'upload.pdf'
-    const size = file instanceof File ? file.size : 10_000
+    // Duck-type rather than `instanceof File`: this handler runs in both
+    // the browser (real MSW worker, browser's own `File`) and Node
+    // (Vitest + msw/node, undici's `File` -- see src/test/setup.ts),
+    // which are never `instanceof` each other even with the same shape.
+    const isFileLike = (value: unknown): value is { name: string; size: number } =>
+      typeof value === 'object' && value !== null && 'name' in value && 'size' in value
+    const filename = isFileLike(file) ? file.name : 'upload.pdf'
+    const size = isFileLike(file) ? file.size : 10_000
 
     const doc: DocumentSummary = {
       id: mockId('doc'),

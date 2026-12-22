@@ -8,7 +8,14 @@
  * validation comes from `/v1/config/validate`, not a language server).
  */
 import { loader } from '@monaco-editor/react'
-import * as monaco from 'monaco-editor'
+// `monaco-editor`'s main barrel (what `import * as monaco from
+// 'monaco-editor'` resolves to) registers every one of its ~80 bundled
+// languages plus its LSP client, several MB even minified. The config
+// editor only ever needs YAML syntax highlighting (all real validation
+// comes from /v1/config/validate, not a language server), so import
+// just the editor core API and YAML's tokenizer directly.
+import * as monaco from 'monaco-editor/editor/editor.api'
+import 'monaco-editor/languages/definitions/yaml/register'
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
 
 self.MonacoEnvironment = {
