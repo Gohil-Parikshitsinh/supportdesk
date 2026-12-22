@@ -48,7 +48,9 @@ class UsageSummary(BaseModel):
 _QUERY = text(
     """
     WITH days AS (
-        SELECT generate_series(:from_date::date, :to_date::date, interval '1 day')::date AS day
+        SELECT generate_series(
+            CAST(:from_date AS date), CAST(:to_date AS date), interval '1 day'
+        )::date AS day
     ),
     conv AS (
         SELECT id, created_at::date AS day
