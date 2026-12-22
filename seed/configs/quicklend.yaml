@@ -1,0 +1,25 @@
+# QuickLend (small-loan fintech) -- see mock-tenants/quicklend for the
+# backend these action names map to. "masks account data" is enforced by
+# the backend itself (every loan response is pre-masked --
+# account_number_masked, never a raw account number) and reinforced here
+# in tone; "no actions on overdue loans without a human" is expressed as
+# an escalation topic plus a `requires` guard on the one action
+# (requesting a KYC re-upload link) that could otherwise be used on an
+# overdue account without a human in the loop.
+tenant: quicklend
+tone: formal, precise, reassuring; never reads out a full account or loan reference number
+languages: [en, hi]
+actions:
+  get_loan: { allowed: true }
+  get_emi_schedule: { allowed: true }
+  request_kyc_reupload_link:
+    allowed: true
+    requires: [loan_not_overdue]
+escalation:
+  confidence_below: 0.65
+  topics: [overdue_loan_action, legal_threat, fraud_report]
+  on_user_request: true
+retrieval:
+  top_k: 8
+  rerank_top_n: 4
+  require_citation: true
