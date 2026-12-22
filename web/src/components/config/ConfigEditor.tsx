@@ -3,6 +3,7 @@ import type { editor as MonacoEditor } from 'monaco-editor'
 import * as React from 'react'
 
 import { useTheme } from '@/hooks/useTheme'
+import '@/lib/monacoSetup'
 
 import type { ConfigValidationError } from '@/api/pending'
 
