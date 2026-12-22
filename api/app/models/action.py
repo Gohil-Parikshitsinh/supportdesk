@@ -40,3 +40,11 @@ class Action(TenantOwnedMixin, Base):
     reason: Mapped[str | None] = mapped_column(Text)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Phase 4: conversation_id + client_msg_id + tool_name (see
+    # docs/CONTRACTS.md "Phase 4: idempotency"). NULL for an action a
+    # verdict other than allow never attempted to execute more than once
+    # anyway; only an *allow* verdict's row sets this, so
+    # `services/conversations/service.py` can look up "did this exact
+    # tool call already run for this turn?" before ever calling
+    # `call_tool` again.
+    idempotency_key: Mapped[str | None] = mapped_column(Text)

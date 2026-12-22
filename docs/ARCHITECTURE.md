@@ -442,6 +442,7 @@ sequenceDiagram
   `messages.steps` (jsonb, the `AgentEvent` list), `actions.idempotency_key`
   (nullable text, unique per tenant+conversation when present),
   `usage_events.conversation_id` (nullable uuid) and
-  `usage_events.metadata` (jsonb) for token/tool-call accounting per
+  `usage_events.event_metadata` (jsonb, named to avoid colliding with
+  SQLAlchemy's reserved `Base.metadata`) for token/tool-call accounting per
   conversation. `actions.executed_at IS NOT NULL` is reused as "executed"
   rather than adding a redundant boolean column.

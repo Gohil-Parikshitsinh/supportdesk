@@ -27,3 +27,13 @@ class Message(TenantOwnedMixin, Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     masked: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    # Phase 4: the client-supplied idempotency key for a chat turn (see
+    # docs/CONTRACTS.md "Phase 4: chat APIs") -- a second
+    # POST /v1/chat/messages (or WS user.message) with the same
+    # conversation_id + client_msg_id returns the stored TurnResult
+    # instead of re-running the agent graph. NULL for a human/system
+    # message, which has no client_msg_id of its own.
+    client_msg_id: Mapped[str | None] = mapped_column(Text)
+    # The AgentEvent list for this turn (only ever set on an assistant
+    # message), shown as the step timeline in the playground/transcript.
+    steps: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
