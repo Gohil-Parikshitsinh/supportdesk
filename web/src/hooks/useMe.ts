@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 
-import { apiClient, authHeader, getStoredApiKey } from '@/api/client'
+import { apiClient, authHeader } from '@/api/client'
 import type { components } from '@/api/schema'
+import { useAuth } from '@/hooks/useAuth'
 
 type ErrorResponse = components['schemas']['ErrorResponse']
 
@@ -15,7 +16,7 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
 }
 
 export function useMe() {
-  const apiKey = getStoredApiKey()
+  const { apiKey } = useAuth()
 
   return useQuery({
     queryKey: ['me', apiKey],

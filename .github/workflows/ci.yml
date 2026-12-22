@@ -105,7 +105,7 @@ jobs:
           }
 
   web:
-    name: web (lint, tsc, build, schema.d.ts freshness)
+    name: web (lint, tsc, test, build, schema.d.ts freshness)
     runs-on: ubuntu-latest
 
     steps:
@@ -130,6 +130,10 @@ jobs:
         working-directory: web
         run: pnpm run typecheck
 
+      - name: Vitest (unit/component/hook tests)
+        working-directory: web
+        run: pnpm run test
+
       - name: build
         working-directory: web
         run: pnpm run build
@@ -143,3 +147,73 @@ jobs:
             echo "::error::web/src/api/schema.d.ts is stale. Run 'make gen-api' and commit the result."
             exit 1
           }
+
+  # --- Phase 3 ---
+
+  widget:
+    name: widget (typecheck, build, 60 KB gzip budget)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: widget
+        run: pnpm install --frozen-lockfile
+
+      - name: typecheck
+        working-directory: widget
+        run: pnpm run typecheck
+
+      - name: build
+        working-directory: widget
+        run: pnpm run build
+
+      - name: enforce 60 KB gzipped budget
+        working-directory: widget
+        run: pnpm run size
+
+  e2e:
+    name: e2e (Playwright smoke + accessibility, against MSW)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Install widget dependencies
+        working-directory: widget
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright's Chromium
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Playwright (smoke + accessibility)
+        working-directory: web
+        run: pnpm run e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: web/playwright-report/
+          retention-days: 7

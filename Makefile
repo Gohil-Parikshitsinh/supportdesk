@@ -1,4 +1,4 @@
-.PHONY: up down migrate test lint typecheck gen-api seed logs eval-retrieval
+.PHONY: up down migrate test lint typecheck gen-api seed logs eval-retrieval web-test e2e widget-build widget-size screenshots
 
 up:
 	docker compose up -d --build
@@ -36,3 +36,20 @@ logs:
 # --- Phase 1 ---
 eval-retrieval:
 	cd api && uv run python ../eval/retrieval/run_eval.py
+
+# --- Phase 3 ---
+
+web-test:
+	cd web && pnpm run test
+
+e2e:
+	cd web && pnpm run e2e
+
+widget-build:
+	cd widget && pnpm run build
+
+widget-size:
+	cd widget && pnpm run size
+
+screenshots:
+	cd web && pnpm run screenshots
