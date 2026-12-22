@@ -280,3 +280,169 @@ with retries. No agent/LLM/policy-validator code is added here (Phase 4)
   spec, enables+configures the relevant tool's secret, uploads+activates
   the tenant's config, and registers a webhook endpoint pointing at that
   mock API.
+
+## Phase 4: Agent core
+
+Builds on Phase 1 (retrieval), Phase 2 (config + tools) and Phase 3
+(frontend). Scope: the LangGraph agent, a deterministic policy validator,
+safe tool execution, conversation persistence, the chat REST/WebSocket
+APIs, and extension-point interfaces for Phase 5 (guardrails, handoff,
+tracing). Touches `api/app/contracts/` (new), `api/app/llm/` (new),
+`api/app/agent/` (new), `api/app/routers/chat*.py`,
+`api/app/routers/conversations*.py`, `api/app/services/conversations/`
+(new), `api/tests/`, and the chat/conversations/transcript slices of
+`web/` and `widget/`. Append-only edits to shared files, decisions
+prefixed `P4-`.
+
+### Confirming the Phase 1-3 integration points
+
+Before writing any agent code, the actual signatures of the four
+functions this phase depends on were read from source (not assumed from
+the prompt) -- three differ from the simplified one-liners the prompt
+gives, all recorded as `P4-001` in `docs/DECISIONS.md`:
+
+| Prompt's assumed signature | Actual signature | Where |
+|---|---|---|
+| `search(tenant_id, query, top_k, rerank_top_n) -> list[RetrievedChunk]` | `search(tenant_id, query, *, top_k, rerank_top_n, embedding_provider, reranker, lexical_limit=20, vector_limit=20, session_factory=None) -> list[RetrievedChunk]` (async) | `app/services/retrieval/service.py` |
+| `get_active_config(tenant_id) -> TenantConfig` | `get_active_config(session, tenant_id) -> ActiveConfig \| None` (a Redis-cacheable dataclass, not the ORM model; `.parsed` is the already-validated YAML dict) | `app/services/config/service.py` |
+| `call_tool(tenant_id, tool_name, args) -> ToolResult` | `call_tool(session, *, tenant_id, tool_name, args) -> ToolResult` (async; `call_tool` itself generates a fresh random `Idempotency-Key` header per invocation -- it has no notion of a caller-supplied idempotency key) | `app/services/tools/client.py` |
+| `emit_event(tenant_id, event, payload)` | `emit_event(session, *, tenant_id, event, data) -> list[WebhookDelivery]` (async) | `app/services/webhooks/service.py` |
+
+The citation shape matches exactly: `{chunk_id, document_id, label}`
+(`app/schemas/retrieval.py::CitationOut`, also documented in
+`docs/CONTRACTS.md` "Phase 1: Retrieval"). All four are wrapped by thin
+adapter functions in `app/agent/integrations.py` so every agent node
+calls a function with the exact signature this phase's own interfaces
+promise, independent of how the underlying phase's function is actually
+shaped.
+
+Two further gaps, also in `P4-001`/`P4-002`:
+
+- Neither mock tenant API (`mock-tenants/*/main.py`) returns an owner
+  field (customer id/phone) on any resource -- `Order` and `Loan` are
+  bare records with no "who owns this" column, unlike the generic
+  "owner field" the prompt's policy-validator spec describes. A small,
+  explicit per-tenant ownership fixture (`app/agent/ownership.py`) maps
+  `(tenant_slug, resource_id) -> customer_ref`, standing in for what a
+  real tenant backend's response would carry; used only by the
+  validator's ownership rule.
+- The Phase 0 WebSocket contract (`app/schemas/contracts.py`) was
+  explicitly never wired up ("Nothing in Phase 0 sends, receives, or
+  validates these yet") and Phase 3's frontend built its own
+  provisional `WSMessage` union (`web/src/api/pending.ts`) guessing at
+  a `client_message`/`agent_token`/`agent_message`/`handoff`/`error`
+  shape. Phase 4 defines the real wire protocol exactly as this
+  prompt's step 7 specifies (`user.message`, `agent.step`,
+  `message.delta`, `message.final`, `handoff.started`, `human.message`,
+  `handoff.ended`, `error`) in `app/agent/ws_messages.py`, superseding
+  both placeholders; the frontend and widget are updated to match.
+
+### Agent graph
+
+One LangGraph `StateGraph`, checkpointed by `conversation_id` (the
+LangGraph `thread_id`) via `langgraph-checkpoint-postgres`'s
+`AsyncPostgresSaver`. The checkpoint tables it creates (`checkpoints`,
+`checkpoint_writes`, `checkpoint_blobs`) carry no `tenant_id` column and
+are therefore outside the RLS tenant-isolation scheme described above;
+this is safe in practice because `thread_id` is always a `conversations.id`
+UUID (globally unique, never reused across tenants) and no API exposes
+these tables directly -- see `docs/DECISIONS.md` `P4-003`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> guard
+    guard --> handoff: refuse / handoff verdict
+    guard --> route: allow (masked_text set)
+    route --> retrieve: intent in {question, action}
+    route --> plan: intent = small_talk
+    route --> handoff: intent = human_requested
+    retrieve --> plan
+    plan --> validate: tool call proposed
+    plan --> respond: no tool call proposed
+    validate --> tool: verdict = allow
+    validate --> plan: verdict = deny (re-plan wording, no retry of same call)
+    validate --> handoff: verdict = escalate
+    tool --> plan: result folded back in (max 3 tool steps/turn)
+    respond --> handoff: require_citation unmet, or decide_handoff says so
+    respond --> [*]: final TurnResult
+    handoff --> [*]: escalated, customer told a human will take over
+```
+
+If `HandoffService.is_bot_paused(tenant_id, conversation_id)` is true on
+entry, the graph is skipped entirely: the turn only stores the inbound
+message and returns a `TurnResult` with `handed_off=true` and no new bot
+reply (a human is already driving the conversation).
+
+### One chat turn, sequence
+
+```mermaid
+sequenceDiagram
+    participant C as Customer (widget/WS)
+    participant WS as /v1/chat/ws
+    participant Svc as run_turn (services/conversations)
+    participant G as Agent graph
+    participant R as Phase 1 search()
+    participant V as Policy validator
+    participant T as Phase 2 call_tool()
+    participant DB as Postgres (RLS)
+
+    C->>WS: {"type":"user.message", text, client_msg_id}
+    WS->>Svc: run_turn(tenant_id, conversation_id, text, customer_ref, client_msg_id)
+    Svc->>DB: same client_msg_id already stored? -> return stored TurnResult
+    Svc->>G: ainvoke(state, config={thread_id: conversation_id})
+    G->>G: guard (mask PII, injection score)
+    WS-->>C: agent.step {guard, done}
+    G->>R: search(tenant_id, masked query, top_k, rerank_top_n)
+    WS-->>C: agent.step {retrieve, done, citations}
+    G->>G: plan (LLMClient.complete, tools=enabled ToolSpecs)
+    G->>V: validate(config, tool, args, context)
+    WS-->>C: agent.step {validate, done, verdict, rule}
+    alt verdict = allow
+        G->>T: call_tool(session, tenant_id, tool_name, args)
+        WS-->>C: agent.step {tool, done, result}
+    else verdict = escalate/deny
+        G->>G: skip tool, note in actions
+    end
+    G->>G: respond (check_grounding, decide_handoff)
+    Svc->>DB: INSERT messages/actions/usage_events (masked, RLS-scoped)
+    alt handed_off
+        G->>Svc: HandoffService.escalate(...)
+        WS-->>C: handoff.started {reason}
+    end
+    WS-->>C: message.final {TurnResult}
+```
+
+### New packages
+
+- `app/contracts/`: `models.py` (every dataclass/pydantic model the
+  prompt's "Interfaces to create" section lists), `llm.py` (the
+  `LLMClient` protocol + `ChatMsg`/`ToolSpec`/`ToolCall`/`LLMResponse`),
+  `guardrails.py` (`Guardrails` protocol + `BasicGuardrails`),
+  `handoff.py` (`HandoffService` protocol + `DbHandoffService`),
+  `tracer.py` (`Tracer` protocol + `LogTracer`), `registry.py`
+  (`get_llm`/`get_guardrails`/`get_handoff_service`/`get_tracer`, chosen
+  by `Settings`), `testing.py` (`FakeLLM`).
+- `app/llm/`: `openai_compatible.py`, `anthropic.py` -- concrete
+  `LLMClient` implementations, both async, both with tool-calling,
+  JSON-schema structured output, a 30s timeout and bounded retry/backoff
+  on 429/5xx.
+- `app/agent/`: `integrations.py` (adapters described above),
+  `ownership.py` (ownership fixture), `policy.py` (the validator),
+  `graph.py` (the LangGraph graph + node functions), `ws_messages.py`
+  (the real WebSocket wire types), `checkpointer.py` (Postgres
+  checkpointer setup/grant).
+- `app/services/conversations/`: `service.py` (`run_turn`, idempotency,
+  persistence of messages/actions/usage_events), `read.py` (the
+  `GET /v1/conversations[/…]` read models).
+- `app/routers/chat.py` (`POST /v1/chat/messages`, `WS /v1/chat/ws`),
+  `app/routers/conversations.py` (`GET /v1/conversations`,
+  `GET /v1/conversations/{id}`).
+- New migration `add_phase4_agent_columns`: `messages.client_msg_id`
+  (nullable text, unique per tenant+conversation when present),
+  `messages.steps` (jsonb, the `AgentEvent` list), `actions.idempotency_key`
+  (nullable text, unique per tenant+conversation when present),
+  `usage_events.conversation_id` (nullable uuid) and
+  `usage_events.event_metadata` (jsonb, named to avoid colliding with
+  SQLAlchemy's reserved `Base.metadata`) for token/tool-call accounting per
+  conversation. `actions.executed_at IS NOT NULL` is reused as "executed"
+  rather than adding a redundant boolean column.

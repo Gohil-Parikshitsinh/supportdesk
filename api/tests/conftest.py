@@ -11,6 +11,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
+from app.agent.checkpointer import ensure_checkpointer_schema
+from app.contracts.registry import get_llm
+from app.contracts.testing import FakeLLM
 from app.core.config import get_settings
 from app.main import app
 
@@ -69,6 +72,33 @@ def mock_tenant_apis() -> Iterator[dict[str, dict[str, int | str]]]:
                 proc.kill()
 
 
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def _warm_checkpointer_schema_before_suite() -> None:
+    """Runs `ensure_checkpointer_schema()` once, before any test in the
+    suite gets a chance to open a request-level transaction --
+    session-scoped autouse fixtures are set up before any function-scoped
+    fixture or test body runs, for the very first test. This mirrors what
+    `app/main.py`'s FastAPI lifespan hook already does for the real
+    process (see docs/DECISIONS.md P4-009); the `client` fixture below
+    builds the ASGI app via `httpx.ASGITransport` *without* running that
+    lifespan, and some tests (e.g. test_chat_ws_contract.py's raw-
+    websocket-handshake tests) build their own `ASGITransport` without
+    even requesting `client` -- so this has to be a plain fixture that
+    calls the function directly, not something wrapped around one
+    particular fixture or app instance.
+
+    Without this, the first test in the whole run to actually exercise
+    the agent graph is the one that triggers `checkpointer_for_turn()`'s
+    lazy fallback call to `ensure_checkpointer_schema()` for the very
+    first time ever against this database -- at which point
+    `AsyncPostgresSaver.setup()`'s `CREATE INDEX CONCURRENTLY` waits on
+    that very test's own already-open request transaction, forever (see
+    docs/DECISIONS.md P4-010). Reproduced 100% of the time against a
+    genuinely fresh, migrated-but-never-turned database.
+    """
+    await ensure_checkpointer_schema()
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _clean_database() -> AsyncGenerator[None, None]:
     """Truncates every tenant table before each test.
@@ -121,3 +151,19 @@ async def tenant_factory(client: httpx.AsyncClient, admin_headers: dict[str, str
         }
 
     return _create
+
+
+@pytest.fixture
+def fake_llm() -> Iterator[FakeLLM]:
+    """The shared `FakeLLM` instance `get_llm()` returns (cached, process
+    -wide, since `LLM_PROVIDER=fake` in every test run -- see
+    api/.env/.github/workflows/ci.yml). Scenario tests set `.rules`/
+    `.default_rule` on it directly; reset to a blank slate before and
+    after each test so rules never leak across tests."""
+    llm = get_llm()
+    assert isinstance(llm, FakeLLM), "LLM_PROVIDER must be 'fake' for tests -- see api/.env"
+    llm.rules = []
+    llm.calls = []
+    yield llm
+    llm.rules = []
+    llm.calls = []

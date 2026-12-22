@@ -94,12 +94,12 @@ export const STYLES = `
   line-height: 1.4;
   white-space: pre-wrap;
 }
-.sd-msg-customer {
+.sd-msg-user {
   align-self: flex-end;
   background: #4f46e5;
   color: #fff;
 }
-.sd-msg-bot {
+.sd-msg-assistant {
   align-self: flex-start;
   background: #fff;
   color: #111827;

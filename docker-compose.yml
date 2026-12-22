@@ -41,6 +41,11 @@ services:
       # Phase 1: local-disk document storage + retrieval provider selection.
       STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
       RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
+      # --- Phase 4: agent core ---
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
     ports:
       - "8000:8000"
     volumes:
@@ -73,6 +78,13 @@ services:
       # here); heavy ML deps (torch, sentence-transformers) live only in
       # this image, never api's -- see docs/DECISIONS.md P1-002.
       STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      # Phase 4 fix: D-009 made the worker's real ingestion task honor
+      # this flag too (fakes override when true), but this service never
+      # actually had the env var wired through from .env -- found while
+      # running the full `make up && make seed` end-to-end check for
+      # real (ingestion silently hung retrying huggingface.co). Minimal
+      # fix to the existing Phase 1 wiring, not a new mechanism.
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
     volumes:
       - documents_data:/data/documents
     depends_on:

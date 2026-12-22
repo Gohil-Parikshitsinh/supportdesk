@@ -635,3 +635,323 @@ deployments' default behavior (`RETRIEVAL_FAKE_PROVIDERS=false`)
 completely unchanged, while letting this sandbox (and any other
 network-restricted CI) actually exercise the full upload -> ready
 pipeline end-to-end.
+
+## P4-001: Phase 1/2 integration points adapted to their real signatures
+
+**Context**: The Phase 4 prompt gives simplified one-line signatures for
+four Phase 1/2 functions (`search`, `get_active_config`, `call_tool`,
+`emit_event`). Reading the real code (as the prompt's own workflow step 1
+requires) turned up real signatures that differ in ways that matter:
+`search` needs an `embedding_provider`/`reranker` pair (there is no
+tenant-agnostic default -- the caller picks fake vs. real); the config
+service returns a Redis-cacheable `ActiveConfig` dataclass keyed off a
+`session`, not a bare `tenant_id`; `call_tool` takes a `session` too and
+mints its own random `Idempotency-Key` per call, with no parameter for a
+caller-supplied one; `emit_event` also takes a `session` and names its
+payload kwarg `data`, not `payload`.
+
+**Decision**: Did not change any Phase 1/2 code. `app/agent/integrations.py`
+wraps each of the four with an adapter matching exactly the signature
+this phase's own docs/CONTRACTS.md "Phase 4 interfaces" section promises
+(`search(tenant_id, query, top_k, rerank_top_n) -> list[RetrievedChunk]`,
+etc.), threading a request-scoped `AsyncSession` and the module-level
+`get_embedding_provider()`/`get_reranker()` factory (same one
+`/v1/retrieval/search` uses) through from the agent service layer. The
+turn-level idempotency guarantee (same `client_msg_id` never repeats a
+tool call) is implemented one layer up, in
+`app/services/conversations/service.py`, by checking for an existing
+`actions` row with the same `(tenant_id, conversation_id,
+idempotency_key)` *before* calling `call_tool` at all -- not by trying to
+make `call_tool` itself idempotent, which its real signature doesn't
+support.
+
+**Reason**: Zero risk to Phase 1/2's own (already-merged, already-tested)
+code; the adapter layer is the one place that needs to know about the
+mismatch, and it's covered by its own tests.
+
+## P4-002: Ownership fixture for the policy validator's ownership rule
+
+**Context**: The prompt's policy validator spec says "when a tool exposes
+an owner field (phone, customer id), it must match the conversation's
+customer_ref; mismatch -> deny." Neither mock tenant API's response model
+(`mock-tenants/kapda-co/main.py::Order`,
+`mock-tenants/quicklend/main.py::Loan`) has any such field -- they are
+demo fixtures with no owner/customer column at all.
+
+**Decision**: Added `app/agent/ownership.py`, a tiny static map (per
+tenant slug, `resource_id -> customer_ref`, e.g. QuickLend's `QL-5001`
+belongs to `+91-98765-00001`) covering every seeded fixture record. The
+validator's ownership rule calls `owning_customer_ref(tenant_slug,
+tool_name, args)`; when it returns a value that doesn't match the
+conversation's `customer_ref`, the verdict is `deny` with rule
+`ownership.customer_ref_mismatch`. Did not touch the mock tenant APIs
+(Phase 2's file area) to add a field they were never specified to have.
+
+**Reason**: A real tenant backend would return an owner field as the
+prompt assumes; this sandbox's demo fixtures simply don't model one. The
+fixture is the smallest way to exercise and test the real rule (QuickLend
+scenario: asking about another customer's loan -> deny) without
+inventing scope creep in Phase 2's mock APIs.
+
+## P4-003: LangGraph Postgres checkpoint tables are not RLS-protected
+
+**Context**: `langgraph-checkpoint-postgres`'s `AsyncPostgresSaver.setup()`
+creates its own tables (`checkpoints`, `checkpoint_writes`,
+`checkpoint_blobs`, `checkpoint_migrations`) with no `tenant_id` column --
+LangGraph's checkpoint model keys everything by `thread_id`/
+`checkpoint_ns`/`checkpoint_id`, with no multi-tenancy concept of its own.
+Every other tenant-owned table in this schema is RLS-forced (see
+`docs/ARCHITECTURE.md` "Tenant isolation model").
+
+**Decision**: Used `conversations.id` (a random UUID, globally unique,
+never reused across tenants) as the LangGraph `thread_id`. The checkpoint
+tables are created once (owner role, idempotent `CREATE TABLE IF NOT
+EXISTS`) via `app/agent/checkpointer.py::ensure_checkpointer_schema()`,
+called at API/worker startup, then `GRANT`ed to the unprivileged app role
+so request-serving code (which only ever has the app role's connection)
+can read/write them. No API endpoint exposes a raw checkpoint row; the
+only way to read a conversation's state is through `GET
+/v1/conversations/{id}`, which is still RLS-scoped through the normal
+`messages`/`actions` tables.
+
+**Reason**: Adding a `tenant_id` column and RLS policy to a third-party
+library's own tables isn't practical (it owns its schema and queries),
+and doing so wasn't necessary for correctness given UUID thread_ids never
+collide across tenants in practice. Recorded here rather than silently
+relying on it: a cross-tenant checkpoint-table read is not possible
+through any endpoint this phase ships, but it is a real, documented
+boundary a future phase (or a direct-DB-access code path) must keep in
+mind.
+
+## P4-004: `alembic revision --autogenerate` now always proposes dropping the checkpoint tables
+
+**Context**: Once `app/agent/checkpointer.py::ensure_checkpointer_schema()`
+has run against a database (every dev DB and CI run, the first time any
+Phase 4 test executes), that database has `checkpoints`,
+`checkpoint_writes`, `checkpoint_blobs` and `checkpoint_migrations`
+tables that no SQLAlchemy model declares (they're
+`langgraph-checkpoint-postgres`'s own schema -- see P4-003). From then
+on, every `alembic revision --autogenerate` run proposes dropping all
+four as "detected removed tables", and also proposes dropping the two
+hand-written partial unique indexes from migration `56783be3107f`
+(`uq_messages_conversation_client_msg_id`,
+`uq_actions_conversation_idempotency_key`) without recreating them,
+because raw-SQL-created indexes aren't visible to its model diff either.
+
+**Decision**: Migration `a75445504087` was generated and then hand-trimmed
+down to only the one real change (`actions.client_msg_id` + its index) --
+see the comment at the top of that file. Documenting this here so a
+future autogenerate run isn't applied blindly: always diff the generated
+file against intent before running `alembic upgrade head`, same as this
+one.
+
+**Reason**: Autogenerate's model diff has no visibility into tables or
+indexes created by raw SQL/a third-party library's own migration
+function; this is an inherent limitation of the tool, not a bug to fix,
+so the right response is "review every autogenerated migration", not a
+workaround.
+
+## P4-005: `message.delta` is re-chunked text, not real token streaming
+
+**Context**: `LLMClient.complete()` (the only method in the interface --
+see docs/CONTRACTS.md) is a single non-streaming call for every
+implementation (`FakeLLM`, `OpenAICompatibleLLM`, `AnthropicLLM`); the
+agent graph only ever gets a finished `LLMResponse`, never a token
+stream.
+
+**Decision**: `app/routers/chat.py`'s WebSocket handler computes the full
+`TurnResult` first (same as the REST endpoint), then re-splits
+`result.text` on spaces and sends one `message.delta` per word before
+`message.final`. The wire contract (`message.delta` events followed by
+`message.final`) and the frontend's streaming bubble are both real and
+tested; the per-token timing just isn't driven by the model's own
+generation.
+
+**Reason**: Real token streaming needs a streaming `LLMClient.complete()`
+variant, which would ripple into `FakeLLM` (scripted streaming is
+meaningfully more complex to script deterministically) and both real
+clients, for a UI effect this phase's scope doesn't require to be
+model-driven. Flagged here as the one place "streamed tokens" (the
+prompt's own wording for `message.delta`) doesn't literally mean
+model-streamed; Phase 5 or a later pass can swap in a real streaming
+`LLMClient` without changing this wire contract at all.
+
+## P4-006: `langgraph==0.2.76` pinned, not a newer 1.x -- the only version compatible with `langgraph-checkpoint-postgres`
+
+**Context**: `langgraph-checkpoint-postgres` (latest: 2.0.25) depends on
+`langgraph-checkpoint>=2.1.2,<3.0.0`. `langgraph>=1.3.0` requires
+`langgraph-checkpoint>=4.3.0`. There is no `langgraph-checkpoint-postgres`
+release compatible with any `langgraph` 1.x line as of this writing --
+confirmed by `uv add "langgraph>=1.3,<2.0"` failing resolution outright
+(not a sandbox network issue; a real upstream version gap between the
+two packages). Running the resolvable pair (`langgraph==0.2.76`,
+`langgraph-checkpoint-postgres==2.0.25`) logs one
+`DeprecationWarning: You're using incompatible versions of langgraph and
+checkpoint-postgres` at import time.
+
+**Decision**: Kept `langgraph>=0.2,<0.3` (resolves to 0.2.76) despite the
+warning. Verified the checkpointer actually works end-to-end regardless
+(`api/tests/test_agent_scenarios.py` exercises real `graph.ainvoke()`
+calls against the real Postgres checkpoint tables, all passing).
+
+**Reason**: The warning is langgraph-checkpoint-postgres's own internal
+version-string heuristic, not a real incompatibility for the one feature
+this project uses (checkpoint save/load keyed by thread_id) -- there is
+currently no newer combination of the two packages that resolves at all,
+so this is the only available pairing that supports Postgres
+checkpointing (the prompt's fixed choice) rather than the in-memory
+`MemorySaver`.
+
+## P4-007: `seed.py` now enables every tool a tenant's config names, not just one
+
+**Context**: Phase 2's `api/scripts/seed.py` enabled exactly one
+representative tool per demo tenant (`tool_to_enable`), enough to prove
+"a tool import + enable + secret flow works end to end" at the time. The
+Phase 4 policy validator's `requires` checks need to fetch facts through
+*other*, read-only tools too (Kapda's `create_refund` needs `get_order`
+enabled to check `order_delivered`/`within_days`; CareFirst's
+`update_appointment`/`cancel_appointment` need `list_appointments`;
+QuickLend's `request_kyc_reupload_link` needs `get_loan` -- see
+`app/agent/facts.py`). With only one tool enabled per tenant, a real
+`make up && make seed` demo would hit "no input schema known for
+get_order" (an automatic escalate) on every refund attempt.
+
+**Decision**: `_configure_tenant()` now reads each tenant's own
+`seed/configs/<slug>.yaml`, collects every key under `actions:`, and
+enables + secures every imported tool whose name is in that set (instead
+of one hardcoded name). Same mock-API bearer token on every tool (every
+endpoint on a given mock API accepts the one token).
+
+**Reason**: Minimal, config-driven fix -- adding a new action to a
+tenant's YAML automatically gets its tool enabled by the next `make
+seed`, rather than needing a second hardcoded seed.py change to match.
+
+## P4-008: `worker` Compose service never actually got `RETRIEVAL_FAKE_PROVIDERS`
+
+**Context**: D-009 made the worker's real ingestion task honor
+`RETRIEVAL_FAKE_PROVIDERS` (falling back to `FakeEmbeddingProvider`/
+`FakeReranker`), but `docker-compose.yml`'s `worker` service never had
+that environment variable passed through from `.env` -- only the `api`
+service did. Found running the real end-to-end check (`docker compose
+down -v && make up && make seed`): every uploaded document stayed stuck
+at `status=uploaded`, the worker log showing retries against
+`huggingface.co` (unreachable in this sandbox, same as every other
+BAAI/bge-m3 case -- P1-001).
+
+**Decision**: Added `RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}`
+to the `worker` service's environment, matching `api`'s. Re-ran `make up
+&& make seed` after: all four seeded documents per tenant reached
+`status=ready`, `/v1/retrieval/search` returned real cited chunks, and a
+real chat turn through the playground got a cited answer end to end.
+
+**Reason**: Minimal, one-line fix to existing Phase 1 wiring (the code
+path and the flag already existed; only the Compose passthrough was
+missing) -- not a new mechanism, and doesn't change the default
+(`RETRIEVAL_FAKE_PROVIDERS` unset still means `false`, i.e. the real
+models, for any real deployment that *can* reach Hugging Face).
+
+## P4-009: Checkpoint schema setup moved to app startup, not lazily inside a request
+
+**Context**: `ensure_checkpointer_schema()` was originally called lazily,
+inside `checkpointer_for_turn()`, the first time any turn ran --
+documented as deliberate in P4-003 so it would also work under
+`tests/conftest.py`'s `client` fixture (which builds the ASGI app
+without running its lifespan). Running the real stack for real
+(`docker compose down -v && make up && make seed`, then a real chat
+turn) reproduced a genuine self-deadlock on the very first turn:
+`AsyncPostgresSaver.setup()` issues `CREATE INDEX CONCURRENTLY IF NOT
+EXISTS checkpoint_blobs_thread_id_idx ...`, which -- per Postgres's own
+concurrent-index-build protocol -- waits for *every other currently-open
+transaction in the database* to finish, not just ones touching that
+table. `run_turn`'s own request already has an open transaction on the
+very same database (`get_db()`'s session, still uncommitted because the
+request hasn't returned yet) by the time it reaches
+`checkpointer_for_turn()`; the DDL therefore waits on its own caller's
+transaction forever. Confirmed directly via `pg_stat_activity`: the
+request's own session sat `idle in transaction` while a second
+connection's `CREATE INDEX CONCURRENTLY` sat `active`/`Lock`/`virtualxid`
+against it, for several minutes, never resolving on its own.
+
+**Decision**: Added a FastAPI startup hook (`app/main.py`) that calls
+`ensure_checkpointer_schema()` once, before the process accepts any
+request at all -- at that point there is no other open transaction to
+wait on. The lazy call inside `checkpointer_for_turn()` stays as a
+fallback (idempotent -- `_schema_ready` is checked first) for the test
+suite's `client` fixture, which never runs the app's lifespan; this
+never raced in practice across the full pytest run (185/185, including
+every scenario/WS test that exercises `run_turn` for real), likely
+because `TRUNCATE ... CASCADE` in `_clean_database` and the test
+session's own short-lived connections never leave a long-idle open
+transaction at the moment the first turn runs. Re-ran the full
+`docker compose down -v && make up && make seed` and a real chat turn
+after the fix: the chat turn returned in well under a second.
+
+**Reason**: The one-time schema setup belongs at process start, not on
+a code path that can race against the very request triggering it --
+this is a correctness fix (eliminates a real deadlock on every fresh
+container's first turn), not a workaround.
+
+## P4-010: Test suite deadlocked on a genuinely fresh database (checkpoint schema warmup)
+
+**Context**: P4-009's fix only covers the real process (`app/main.py`'s
+FastAPI lifespan hook). `tests/conftest.py`'s `client` fixture builds the
+app via `httpx.ASGITransport` *without* running that lifespan, so every
+pytest run still relied on the lazy fallback inside
+`checkpointer_for_turn()` -- and P4-009's claim that this "never raced in
+practice" was wrong. An independent verification pass reproduced a
+genuine, 100%-reproducible self-deadlock: dropping and recreating the
+database, running `alembic upgrade head` (which does not manage these
+LangGraph-owned tables), then running the full suite (or a single
+scenario test alone) hung forever on the very first test that exercises
+the agent graph -- confirmed via `pg_stat_activity`/`pg_locks`: one
+backend `active` on `CREATE INDEX CONCURRENTLY ... ON
+checkpoints(thread_id)` waiting on a `virtualxid`, another `idle in
+transaction` holding it (that test's own `set_tenant_context()` session,
+opened by the very request that triggered the lazy setup call). This
+also meant CI (`.github/workflows/ci.yml`'s `api` job) would hang on
+every run, since its Postgres service container starts fresh each time
+and nothing pre-warms the checkpoint schema before `pytest -v`.
+
+**Decision**: Added a session-scoped, autouse fixture in
+`tests/conftest.py` (`_warm_checkpointer_schema_before_suite`) that calls
+`ensure_checkpointer_schema()` directly, once, before any test in the
+suite runs -- session-scoped autouse fixtures are always set up before
+any function-scoped fixture or test body, even for the very first test,
+so no test can be the one that triggers the lazy path for the first time
+against an unwarmed database. Chose a plain fixture that calls the
+function directly over wrapping `asgi_lifespan.LifespanManager` around
+the `client` fixture's `ASGITransport`, because several tests (e.g.
+`test_chat_ws_contract.py`'s raw-websocket-handshake tests) build their
+own `ASGITransport` without requesting the `client` fixture at all --
+a fix scoped to `client` alone would not have covered them, and would
+still only warm the schema on each test's first use of `client` rather
+than once, deterministically, before the suite starts. No CI workflow
+change was needed: the fixture runs automatically as part of
+`uv run pytest`, including CI's fresh Postgres service container.
+
+Added `api/tests/test_checkpointer_schema_warmup.py`: one test asserting
+the precondition the fix relies on (checkpoint tables already exist and
+`_schema_ready` is already `True` before that test's own body starts),
+and one that runs a real chat turn bounded by `asyncio.wait_for(...,
+timeout=15)`, so a future regression fails fast with a clear
+`TimeoutError` instead of hanging the test process and CI until the
+job-level timeout. A true "drop the tables and run a real turn against a
+fresh database" reproduction is not done *inside* this suite -- doing so
+would require resetting `ensure_checkpointer_schema`'s module-level
+`_schema_ready` flag and dropping the tables mid-session, which would
+re-deadlock that very test (nothing has changed about
+`checkpointer_for_turn()`'s lazy path itself being vulnerable in
+isolation; the fix is entirely about never letting it run first against
+an unwarmed database). That full reproduction is instead run manually,
+end to end: `DROP DATABASE`+recreate+`infra/postgres/init.sql`+
+`alembic upgrade head`, then `timeout 120 uv run pytest -q`, confirming
+it exits with a real pass/fail well under the timeout rather than being
+killed by it. Done twice (full suite, and the single scenario test
+alone) -- see docs/COORDINATION.md for that run's real output.
+
+**Reason**: The schema warmup has to happen before the very first
+transaction of the very first test opens, on every run, not "usually" --
+a fixture that only sometimes runs early (gated behind a specific
+fixture some tests don't use) or that relies on timing happening to work
+out is exactly the kind of fix that looks right until a fresh database
+proves otherwise.

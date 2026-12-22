@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import { ActionCallCard } from '@/components/chat/ActionCallCard'
 import { CitationChip } from '@/components/chat/CitationChip'
+import { StepTimeline } from '@/components/chat/StepTimeline'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -11,10 +12,8 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useChatSocket } from '@/hooks/useChatSocket'
 
-const DEMO_CONVERSATION_ID = 'playground-demo'
-
 export function PlaygroundPage() {
-  const { status, messages, handoff, sendMessage } = useChatSocket(DEMO_CONVERSATION_ID)
+  const { status, messages, handoff, sendMessage } = useChatSocket()
   const [draft, setDraft] = React.useState('')
   const listRef = React.useRef<HTMLDivElement>(null)
 
@@ -43,7 +42,7 @@ export function PlaygroundPage() {
             {status === 'open' && 'Connected'}
             {status === 'closed' && 'Disconnected'}
           </span>
-          {handoff && <Badge variant="destructive">Handed off to a human ({Math.round(handoff.confidence * 100)}% confidence)</Badge>}
+          {handoff && <Badge variant="destructive">Handed off to a human</Badge>}
         </div>
 
         <CardContent ref={listRef} className="flex-1 space-y-3 overflow-y-auto py-4">
@@ -53,7 +52,7 @@ export function PlaygroundPage() {
           {messages.map((message) => (
             <div
               key={message.id}
-              className={cn('flex flex-col gap-2 rounded-lg border p-3 text-sm', message.role === 'customer' ? 'ml-auto max-w-[80%] bg-accent/30' : 'mr-auto max-w-[80%]')}
+              className={cn('flex flex-col gap-2 rounded-lg border p-3 text-sm', message.role === 'user' ? 'ml-auto max-w-[80%] bg-accent/30' : 'mr-auto max-w-[80%]')}
             >
               <p className="whitespace-pre-wrap">
                 {message.content}
@@ -66,9 +65,10 @@ export function PlaygroundPage() {
                   ))}
                 </div>
               )}
-              {message.actions.map((action) => (
-                <ActionCallCard key={action.id} action={action} />
+              {message.actions.map((action, i) => (
+                <ActionCallCard key={i} action={action} />
               ))}
+              {message.role === 'assistant' && <StepTimeline steps={message.steps} />}
             </div>
           ))}
         </CardContent>

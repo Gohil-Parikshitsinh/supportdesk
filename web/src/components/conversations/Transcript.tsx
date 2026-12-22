@@ -1,13 +1,15 @@
 import { cn } from '@/lib/utils'
 import { ActionCallCard } from '@/components/chat/ActionCallCard'
 import { CitationChip } from '@/components/chat/CitationChip'
+import { StepTimeline } from '@/components/chat/StepTimeline'
 
-import type { ConversationMessage } from '@/api/pending'
+import type { ConversationMessage, MessageRole } from '@/api/pending'
 
-const ROLE_LABEL: Record<ConversationMessage['role'], string> = {
-  customer: 'Customer',
-  bot: 'Bot',
-  agent: 'Agent',
+const ROLE_LABEL: Record<MessageRole, string> = {
+  user: 'Customer',
+  assistant: 'Bot',
+  human_agent: 'Agent',
+  system: 'System',
 }
 
 export function Transcript({ messages }: { messages: ConversationMessage[] }) {
@@ -18,7 +20,7 @@ export function Transcript({ messages }: { messages: ConversationMessage[] }) {
           key={message.id}
           className={cn(
             'flex flex-col gap-2 rounded-lg border p-3',
-            message.role === 'customer' ? 'bg-background' : 'bg-accent/30',
+            message.role === 'user' ? 'bg-background' : 'bg-accent/30',
           )}
         >
           <div className="flex items-center justify-between text-xs">
@@ -37,11 +39,12 @@ export function Transcript({ messages }: { messages: ConversationMessage[] }) {
           )}
           {message.actions.length > 0 && (
             <div className="flex flex-col gap-1.5">
-              {message.actions.map((action) => (
-                <ActionCallCard key={action.id} action={action} />
+              {message.actions.map((action, i) => (
+                <ActionCallCard key={i} action={action} />
               ))}
             </div>
           )}
+          {message.role === 'assistant' && <StepTimeline steps={message.steps} />}
         </li>
       ))}
     </ol>

@@ -24,7 +24,7 @@ function HandoffDetail({ conversationId }: { conversationId: string }) {
   if (conversation.isLoading) return <Skeleton className="h-96" />
   if (conversation.isError || !conversation.data) return <ErrorState message="Couldn't load this conversation." />
 
-  const handoff = conversation.data.handoff
+  const handoff = conversation.data.conversation.handoff
   if (!handoff) return <p className="text-muted-foreground text-sm">This conversation was already resolved.</p>
 
   function handleSend(e: React.FormEvent) {
@@ -40,7 +40,7 @@ function HandoffDetail({ conversationId }: { conversationId: string }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
         <div>
-          <p className="text-sm font-medium">{conversation.data.customer_label}</p>
+          <p className="text-sm font-medium">{conversation.data.conversation.customer_label}</p>
           <p className="text-muted-foreground text-xs">{handoff.reason}</p>
           <p className="text-muted-foreground text-xs">Bot confidence: {Math.round(handoff.confidence * 100)}%</p>
         </div>

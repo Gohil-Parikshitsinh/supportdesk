@@ -585,4 +585,54 @@ schema bootstrap, found only by insisting on a genuinely fresh database
 rather than reusing the subagent's own already-warmed one. **Not
 merged** into `integration` (explicit user instruction), and not fixed
 by me either (verification round only) -- reported to the user with the
-fix recommendation above.
+fix recommendation above. (The subagent's own brief completion note for
+this round said essentially the same -- contracts/llm/agent/services
+built per the prompt, two real bugs P4-008/P4-009 found only by running
+the actual stack -- and is superseded by this fuller independent
+write-up rather than duplicated here.)
+
+## Phase 4 fix round -- checkpoint-schema deadlock (round 1): PASS
+
+Sent back to a subagent, scoped to exactly the one blocking item above.
+Fix: a new `scope="session", autouse=True` pytest fixture
+(`_warm_checkpointer_schema_before_suite` in `api/tests/conftest.py`)
+that calls `ensure_checkpointer_schema()` directly, once, before any
+test can open a request-level transaction -- chosen over wrapping
+`asgi_lifespan.LifespanManager` around the `client` fixture because some
+tests (`test_chat_ws_contract.py`'s raw-websocket-handshake tests) build
+their own `ASGITransport` without using `client` at all. Added a
+regression test file (`test_checkpointer_schema_warmup.py`: asserts the
+precondition holds, and runs a real chat turn bounded by
+`asyncio.wait_for(timeout=15)` so a future regression fails fast rather
+than hanging). No CI workflow change needed -- the fixture runs
+automatically inside `uv run pytest`. Recorded as `docs/DECISIONS.md`
+P4-010. `git diff --stat` against the previous tip: exactly
+`api/app/agent/checkpointer.py`, `api/app/main.py` (stale-comment
+updates only), `api/tests/conftest.py`, the new test file, and
+`docs/DECISIONS.md` -- nothing else touched, confirmed.
+
+**Independently re-verified, not taken on the subagent's word**:
+- Dropped and recreated the database, re-bootstrapped, `alembic upgrade
+  head` -- confirmed via `to_regclass` queries that the checkpoint
+  tables did not exist yet. `timeout 120 uv run pytest -q` ->
+  **187 passed** in ~30s (real time), well under the timeout, no hang.
+  Repeated the full drop/recreate/migrate cycle a second time and ran
+  the exact single test that originally hung in isolation
+  (`test_agent_scenarios.py::test_scenario_policy_question_kapda`) ->
+  **1 passed** in ~2.5s. Both runs confirm the fix, not a fluke.
+- `ruff check` / `mypy app` (api) and `ruff check` / `mypy worker`
+  (worker) -- all clean after the fix.
+- `.github/workflows/ci.yml`, `api/pyproject.toml`, `uv.lock` -- confirmed
+  byte-identical to before this fix round (no diff), so CI picks up the
+  fix purely through the fixture change, exactly as claimed.
+- Full `docker compose down -v` + rebuild of all 6 images from this
+  branch's code + `docker compose up -d` from clean volumes: all 8
+  services healthy (confirms the production lifespan path, untouched in
+  logic, still works). `make seed` -> 3 tenants created, documents
+  reached `status: "ready"` within seconds (worker fakes-override still
+  intact). A real `POST /v1/chat/messages` call against the live stack
+  returned immediately with a full step timeline -- no hang, matching
+  the pytest-level proof.
+
+Test count: 185 -> 187 (net +2 regression tests), nothing deleted or
+weakened. Phase 4 fix round is **PASS**.

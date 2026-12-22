@@ -54,6 +54,21 @@ class Settings(BaseSettings):
     # / WorkerReranker.
     retrieval_worker_rpc_timeout_seconds: float = 30.0
 
+    # --- Phase 4: agent core ---
+    # "fake" (FakeLLM, every test/CI run -- never calls a real LLM),
+    # "openai_compatible" (OpenAI, Groq, OpenRouter, Gemini's
+    # OpenAI-compatible endpoint, Ollama) or "anthropic". See
+    # app/contracts/registry.py::get_llm().
+    llm_provider: str = "fake"
+    llm_base_url: str | None = None
+    llm_model: str = "gpt-4o-mini"
+    llm_api_key: str | None = None
+    # Per-connection WebSocket rate limit for /v1/chat/ws.
+    chat_ws_rate_limit_messages: int = 20
+    chat_ws_rate_limit_window_seconds: float = 10.0
+    # Heartbeat ping interval for /v1/chat/ws.
+    chat_ws_heartbeat_seconds: float = 20.0
+
 
 @lru_cache
 def get_settings() -> Settings:

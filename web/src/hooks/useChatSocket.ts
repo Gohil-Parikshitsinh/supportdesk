@@ -1,88 +1,125 @@
 import * as React from 'react'
 
-import type { ActionCall, Citation, WSMessage } from '@/api/pending'
+import type { ActionCall, AgentEvent, Citation, ServerWSMessage } from '@/api/pending'
 import { authHeader } from '@/api/client'
 import { mocksEnabledFor } from '@/lib/mockFlags'
 import { MockChatSocket, type ChatSocketLike } from '@/lib/mockChatSocket'
 
 export interface PlaygroundMessage {
   id: string
-  role: 'customer' | 'bot'
+  role: 'user' | 'assistant'
   content: string
   citations: Citation[]
   actions: ActionCall[]
+  steps: AgentEvent[]
   streaming?: boolean
 }
 
 interface ChatSocketState {
   status: 'connecting' | 'open' | 'closed'
   messages: PlaygroundMessage[]
-  handoff: { reason: string; confidence: number } | null
+  handoff: { reason: string } | null
   sendMessage: (content: string) => void
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 
-function createSocket(conversationId: string): ChatSocketLike {
+function createSocket(conversationId: string | undefined): ChatSocketLike {
   if (mocksEnabledFor('CONVERSATIONS')) return new MockChatSocket()
   const wsUrl = new URL('/v1/chat/ws', API_BASE_URL.replace(/^http/, 'ws'))
-  wsUrl.searchParams.set('conversation_id', conversationId)
+  if (conversationId) wsUrl.searchParams.set('conversation_id', conversationId)
   const token = authHeader().Authorization
-  if (token) wsUrl.searchParams.set('token', token.replace('Bearer ', ''))
+  if (token) wsUrl.searchParams.set('key', token.replace('Bearer ', ''))
   return new WebSocket(wsUrl) as unknown as ChatSocketLike
 }
 
-export function useChatSocket(conversationId: string): ChatSocketState {
+let clientMsgCounter = 0
+function nextClientMsgId(): string {
+  clientMsgCounter += 1
+  return `playground-${Date.now()}-${clientMsgCounter.toString(36)}`
+}
+
+/** Drives the real `/v1/chat/ws` contract (see docs/CONTRACTS.md
+ * "WebSocket wire protocol"): `agent.step` events accumulate onto the
+ * in-flight assistant bubble's `steps` (the step timeline),
+ * `message.delta` appends streamed text, and `message.final` replaces
+ * the bubble with the authoritative `TurnResult`. `conversationId` starts
+ * `undefined` (a fresh conversation) and is learned from the first
+ * turn's result. */
+export function useChatSocket(initialConversationId?: string): ChatSocketState {
   const [status, setStatus] = React.useState<ChatSocketState['status']>('connecting')
   const [messages, setMessages] = React.useState<PlaygroundMessage[]>([])
   const [handoff, setHandoff] = React.useState<ChatSocketState['handoff']>(null)
   const socketRef = React.useRef<ChatSocketLike | null>(null)
+  const conversationIdRef = React.useRef(initialConversationId)
   const streamingIdRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
-    const socket = createSocket(conversationId)
+    const socket = createSocket(conversationIdRef.current)
     socketRef.current = socket
 
     function handleOpen() {
       setStatus('open')
     }
 
+    function ensureStreamingBubble(): string {
+      if (streamingIdRef.current) return streamingIdRef.current
+      const id = `streaming-${Date.now()}`
+      streamingIdRef.current = id
+      setMessages((prev) => [
+        ...prev,
+        { id, role: 'assistant', content: '', citations: [], actions: [], steps: [], streaming: true },
+      ])
+      return id
+    }
+
     function handleMessage(event: Event) {
       const messageEvent = event as MessageEvent<string>
-      const parsed = JSON.parse(messageEvent.data) as WSMessage
+      const parsed = JSON.parse(messageEvent.data) as ServerWSMessage | { type: 'ping' }
 
-      if (parsed.type === 'agent_token') {
-        setMessages((prev) => {
-          if (streamingIdRef.current) {
-            return prev.map((m) =>
-              m.id === streamingIdRef.current ? { ...m, content: m.content + parsed.token } : m,
-            )
-          }
-          const id = `streaming-${Date.now()}`
-          streamingIdRef.current = id
-          return [...prev, { id, role: 'bot', content: parsed.token, citations: [], actions: [], streaming: true }]
-        })
-      } else if (parsed.type === 'agent_message') {
+      if (parsed.type === 'ping') return
+
+      if (parsed.type === 'agent.step') {
+        const id = ensureStreamingBubble()
+        setMessages((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, steps: [...m.steps, parsed.event] } : m)),
+        )
+      } else if (parsed.type === 'message.delta') {
+        const id = ensureStreamingBubble()
+        setMessages((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, content: m.content + parsed.text } : m)),
+        )
+      } else if (parsed.type === 'message.final') {
+        const result = parsed.result
+        conversationIdRef.current = result.conversation_id
         setMessages((prev) => {
           const withoutStreaming = prev.filter((m) => m.id !== streamingIdRef.current)
-          streamingIdRef.current = null
           return [
             ...withoutStreaming,
             {
-              id: parsed.message_id,
-              role: 'bot',
-              content: parsed.content,
-              citations: parsed.citations,
-              actions: parsed.actions,
+              id: result.message_id,
+              role: 'assistant',
+              content: result.text,
+              citations: result.citations,
+              actions: result.actions,
+              steps: result.steps,
             },
           ]
         })
-      } else if (parsed.type === 'handoff') {
-        setHandoff({ reason: parsed.reason, confidence: parsed.confidence })
+        streamingIdRef.current = null
+      } else if (parsed.type === 'handoff.started') {
+        setHandoff({ reason: parsed.reason })
       } else if (parsed.type === 'error') {
         setMessages((prev) => [
           ...prev,
-          { id: `error-${Date.now()}`, role: 'bot', content: `Error: ${parsed.message}`, citations: [], actions: [] },
+          {
+            id: `error-${Date.now()}`,
+            role: 'assistant',
+            content: `Error: ${parsed.message}`,
+            citations: [],
+            actions: [],
+            steps: [],
+          },
         ])
       }
     }
@@ -101,17 +138,18 @@ export function useChatSocket(conversationId: string): ChatSocketState {
       socket.removeEventListener('close', handleClose)
       socket.close()
     }
-  }, [conversationId])
+  }, [])
 
-  const sendMessage = React.useCallback(
-    (content: string) => {
-      if (!content.trim() || !socketRef.current) return
-      setMessages((prev) => [...prev, { id: `customer-${Date.now()}`, role: 'customer', content, citations: [], actions: [] }])
-      const payload: WSMessage = { type: 'client_message', conversation_id: conversationId, content }
-      socketRef.current.send(JSON.stringify(payload))
-    },
-    [conversationId],
-  )
+  const sendMessage = React.useCallback((content: string) => {
+    if (!content.trim() || !socketRef.current) return
+    setMessages((prev) => [
+      ...prev,
+      { id: `user-${Date.now()}`, role: 'user', content, citations: [], actions: [], steps: [] },
+    ])
+    socketRef.current.send(
+      JSON.stringify({ type: 'user.message', text: content, client_msg_id: nextClientMsgId() }),
+    )
+  }, [])
 
   return { status, messages, handoff, sendMessage }
 }

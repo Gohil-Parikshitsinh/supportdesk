@@ -161,3 +161,175 @@ multilingual requirement (no mangling Hindi/Gujarati tokens) is
 prioritized over the ranking-quality gains `'english'` would give for
 English-only content. Reranking is expected to recover most of the
 resulting precision loss.
+
+## Phase 4: Agent core
+
+### Phase 4 interfaces (`api/app/contracts/`)
+
+Binding names for Phase 5 -- Phase 5 is expected to depend on these
+protocols/models, not on `app/agent/`'s concrete graph or
+`app/services/conversations/`'s persistence directly.
+
+**LLM** (`app/contracts/llm.py`, `app/contracts/models.py`):
+`ChatMsg{role: system|user|assistant|tool, content, tool_call_id?}`,
+`ToolSpec{name, description, input_schema}`, `ToolCall{id, name, args}`,
+`LLMUsage{input_tokens, output_tokens}`, `LLMResponse{text, tool_calls,
+parsed, usage, model}`. Protocol `LLMClient.complete(messages, *,
+tools=None, response_schema=None, temperature=0.0) -> LLMResponse`
+(async). Implementations: `OpenAICompatibleLLM`, `AnthropicLLM`
+(`app/llm/`), `FakeLLM` (`app/contracts/testing.py`, tests/CI only).
+Selected by `LLM_PROVIDER` (`openai_compatible`|`anthropic`|`fake`),
+`LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`.
+
+**Guardrails** (`app/contracts/guardrails.py`): `PIIEntity{type, start,
+end}`, `GuardResult{masked_text, pii_entities, injection_score 0-1,
+verdict: allow|refuse|handoff, reason}`, `GroundingResult{score 0-1,
+supported, unsupported_claims}`, `HandoffDecision{handoff, reason,
+confidence}`. Protocol `Guardrails`: `guard_input(tenant_id, text)`,
+`check_grounding(tenant_id, answer, sources)`,
+`decide_handoff(tenant_id, config, *, user_text, intent, grounding,
+validator_verdict, model_confidence)`, `mask_for_logs(text)`. **Phase 5
+is expected to replace** `BasicGuardrails` (regex PII masking + keyword
+injection heuristic + sentence-citation-marker grounding) with a real
+model-backed implementation behind the same protocol.
+
+**Handoff** (`app/contracts/handoff.py`): Protocol `HandoffService`:
+`escalate(tenant_id, conversation_id, reason, confidence, summary) ->
+UUID`, `is_bot_paused(tenant_id, conversation_id) -> bool`. **Phase 5 is
+expected to replace** `DbHandoffService` with a richer claim/reply
+workflow (the frontend's handoff inbox stays MSW-mocked until then --
+see "Frontend wiring" below). `redis_channel_for(conversation_id)` ->
+`"conv:{conversation_id}"`, published to on escalate and relayed by `WS
+/v1/chat/ws` so a human agent's reply (Phase 5) reaches an open socket.
+
+**Tracing** (`app/contracts/tracer.py`): Protocol `Tracer.trace(tenant_id,
+conversation_id, name)` -> async context manager (`TraceContext`) with
+`.span(name, input=None, output=None, metadata=None)` (itself an async
+context manager, `TraceSpan`, with `.set_output()`/`.set_metadata()`)
+and `.url`. **Phase 5 is expected to replace** `LogTracer` (structured
+JSON log lines, PII-masked, `url=None`) with a real tracer (e.g.
+Langfuse/LangSmith); `TurnResult.trace_url` is already wired through.
+
+**Agent models** (`app/contracts/models.py`): `PolicyVerdict{verdict:
+allow|deny|escalate, reason, rule}`, `Citation{chunk_id, document_id,
+label}` (matches `app/schemas/retrieval.py::CitationOut` exactly),
+`ActionRecord{tool_name, args, verdict, reason, result_summary,
+executed}`, `AgentEvent{step: guard|route|retrieve|plan|validate|tool|
+respond|handoff, status: started|done|failed, detail, ts}`,
+`TurnResult{conversation_id, message_id, text, citations, actions,
+handed_off, handoff_reason, confidence, grounding_score, steps,
+trace_url}`.
+
+**Registry** (`app/contracts/registry.py`): `get_llm()`,
+`get_guardrails()`, `get_handoff_service()`, `get_tracer()` -- the one
+module Phase 5 is expected to change (new classes slotted in here)
+without touching `app/agent/graph.py`, which only ever calls these four
+functions.
+
+### Phase 1/2 integration points, as actually adapted (see docs/DECISIONS.md P4-001)
+
+`app/agent/integrations.py` wraps the real Phase 1/2 functions to match
+these exact signatures (the real ones differ -- see ARCHITECTURE.md):
+
+- `search(tenant_id, query, top_k, rerank_top_n) -> list[RetrievedChunk]`
+- `get_active_config(session, tenant_id) -> ActiveConfig | None`
+- `call_tool(session, tenant_id, tool_name, args) -> ToolResult`
+- `emit_event(session, tenant_id, event, payload) -> None`
+
+### Policy validator
+
+`app/agent/policy.py::validate(config, tool, args, context) ->
+PolicyVerdict` -- pure, deterministic, never raises. `context:
+ValidationContext{customer_ref, facts, input_schema,
+owner_customer_ref, fact_error}` is built by `app/agent/facts.py::
+fetch_facts()` (the only part of this that does real I/O). Checks, in
+order, first failure wins:
+
+1. Action exists in config and `allowed: true` -- otherwise **deny**
+   (`actions.<tool>` / `actions.<tool>.allowed`).
+2. A configured `max_amount_inr` (or future numeric limit) exceeded ->
+   **escalate** (`actions.<tool>.max_amount_inr`).
+3. Each `requires` item checked against `context.facts` -- missing or
+   unmet -> **escalate** (`actions.<tool>.requires.<name>`); a
+   fact-fetch error (`context.fact_error`) also escalates here.
+4. `args` validated against the tool's real `input_schema` -- invalid,
+   or no schema known at all (tool not enabled) -> **deny** /
+   **escalate** (`tools.<tool>.input_schema`).
+5. Ownership: `context.owner_customer_ref` (when not `None`) must equal
+   `context.customer_ref` -- mismatch -> **deny**
+   (`ownership.customer_ref_mismatch`).
+6. Anything else (including any internal error, caught) -> **allow**, or
+   **escalate** (`validator.internal_error`) on an unexpected exception.
+   Never allows by default.
+
+### Agent graph
+
+LangGraph `StateGraph`, nodes `guard -> route -> retrieve -> plan ->
+validate -> tool -> respond -> handoff`, checkpointed by
+`conversation_id` via `langgraph-checkpoint-postgres` (see
+docs/ARCHITECTURE.md for the full state diagram, docs/DECISIONS.md P4-003
+for the checkpoint tables' RLS boundary). At most `MAX_TOOL_STEPS=3`
+validate/tool round trips per turn; a `deny` verdict loops back to `plan`
+(never retries the identical call); an `escalate` verdict or a failed
+node always reaches `handoff`.
+
+### Chat APIs
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| POST | `/v1/chat/messages` | API key, any scope | `{conversation_id?, text, customer_ref?, client_msg_id}` -> `TurnResult` |
+| WS | `/v1/chat/ws?key=<api_key>&conversation_id=<uuid>?` | `?key=` query param, any scope | see below |
+| GET | `/v1/conversations?status=&cursor=&limit=` | API key, scope `admin` | cursor = previous page's last `created_at` (ISO 8601) |
+| GET | `/v1/conversations/{id}` | API key, scope `admin` | `{conversation, messages[{id, role, content, citations, created_at, steps}], actions}` |
+
+`status` is one of the real `conversations.status` values (`bot`,
+`handoff`, `closed`) -- not the placeholder `open`/`escalated`/`resolved`
+Phase 3's frontend guessed (`web/src/api/pending.ts`, now updated).
+
+A widget key can `POST`/open a WS for any conversation it created, but
+not one with a *different* customer's `customer_ref` already set on it
+(a widget key is shared tenant-wide, not per-customer -- RLS alone only
+stops cross-*tenant* access); only an admin-scoped key can list/read
+conversations.
+
+### WebSocket wire protocol (`app/agent/ws_messages.py`)
+
+Client -> server: `{"type": "user.message", "text", "client_msg_id"}`.
+
+Server -> client, in this order per turn: zero or more `{"type":
+"agent.step", "event": <AgentEvent>}`, then one `{"type":
+"message.delta", "text"}` per word of the final answer (re-chunked, not
+real token streaming -- see docs/DECISIONS.md P4-005), then `{"type":
+"handoff.started", "reason"}` if this turn handed off, then exactly one
+`{"type": "message.final", "result": <TurnResult>}`. Also, at any time:
+`{"type": "human.message", "text", "agent_name"}` and `{"type":
+"handoff.ended"}` (both relayed from the Redis channel
+`conv:{conversation_id}` -- nothing publishes these yet in Phase 4;
+Phase 5's human-agent reply flow is expected to), and `{"type": "error",
+"code", "message"}`. Heartbeat: `{"type": "ping"}` every
+`CHAT_WS_HEARTBEAT_SECONDS` (default 20s). Rate limit: at most
+`CHAT_WS_RATE_LIMIT_MESSAGES` (default 20) `user.message`s per
+`CHAT_WS_RATE_LIMIT_WINDOW_SECONDS` (default 10s) per connection, else
+`{"type": "error", "code": "rate_limited", ...}`.
+
+### Idempotency
+
+The same `client_msg_id` sent twice for the same `conversation_id`
+(REST or WS, either one) returns the exact stored `TurnResult` from the
+first time (including its `actions`) and never calls `call_tool` again.
+Enforced by: a partial unique index on `messages(tenant_id,
+conversation_id, client_msg_id, role)` (both the user and assistant row
+of one turn carry the same `client_msg_id`), a lookup for an existing
+assistant reply before the agent graph ever runs, and
+`actions.idempotency_key = "{conversation_id}:{client_msg_id}:{tool_name}"`
+(also unique per tenant+conversation) recorded on every executed action.
+
+### Frontend wiring
+
+`web/src/api/pending.ts`'s Phase 4/5 placeholder types
+(`ConversationStatus`, `ConversationMessage`, `Citation`, `ActionCall`,
+`WSMessage` and friends) are replaced with the real shapes above.
+`VITE_USE_MOCKS_CONVERSATIONS=false` switches the conversations
+list/detail screens and the chat playground/widget to the real API;
+`/v1/handoffs/{id}/{claim,reply,resolve}` stay MSW-mocked (no real
+endpoint exists yet -- Phase 5).

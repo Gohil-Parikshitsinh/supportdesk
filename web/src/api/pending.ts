@@ -196,42 +196,62 @@ export interface WebhookDelivery {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 4/5: conversations & handoffs
+// Phase 4: conversations (real contract -- see docs/CONTRACTS.md "Phase 4:
+// Agent core" and docs/ARCHITECTURE.md "Confirming the Phase 1-3
+// integration points"). Replaces the placeholder shapes Phase 3 guessed
+// at before this backend existed.
 // ---------------------------------------------------------------------------
 
-export type ConversationStatus = 'open' | 'escalated' | 'resolved'
+/** The real `conversations.status` enum -- not the `open`/`escalated`/
+ * `resolved` placeholder Phase 3 guessed at. */
+export type ConversationStatus = 'bot' | 'handoff' | 'closed'
 export type Verdict = 'allow' | 'deny' | 'escalate'
+export type MessageRole = 'user' | 'assistant' | 'human_agent' | 'system'
 
 export interface Citation {
   chunk_id: string
   document_id: string
-  section: string | null
-  page: number | null
-  citation_label: string
+  label: string
 }
 
+/** Mirrors `app/contracts/models.py::ActionRecord` exactly. No `id`: use
+ * the array index as the React key (`ActionRecord` has none of its own). */
 export interface ActionCall {
-  id: string
   tool_name: string
+  args: Record<string, unknown>
   verdict: Verdict
   reason: string
-  arguments: Record<string, unknown>
-  result: Record<string, unknown> | null
+  result_summary: string | null
+  executed: boolean
+}
+
+export type AgentStep =
+  | 'guard' | 'route' | 'retrieve' | 'plan' | 'validate' | 'tool' | 'respond' | 'handoff'
+export type AgentStepStatus = 'started' | 'done' | 'failed'
+
+/** Mirrors `app/contracts/models.py::AgentEvent`. */
+export interface AgentEvent {
+  step: AgentStep
+  status: AgentStepStatus
+  detail: Record<string, unknown>
+  ts: string
 }
 
 export interface ConversationMessage {
   id: string
-  role: 'customer' | 'bot' | 'agent'
+  role: MessageRole
   content: string
   citations: Citation[]
   actions: ActionCall[]
   created_at: string
+  steps: AgentEvent[]
 }
 
-/** PENDING (see docs/DECISIONS.md P3-010): the contract lists
- * `/v1/handoffs/{id}/*` actions but not a dedicated list endpoint, so a
- * handoff is modelled as embedded on its conversation, and the handoff
- * inbox is `GET /v1/conversations?status=escalated`. */
+/** PENDING (see docs/DECISIONS.md P3-010, still true in Phase 4): there is
+ * no real `/v1/handoffs` endpoint yet (Phase 5) -- `claim`/`reply`/`resolve`
+ * stay MSW-mocked, and only the *mocked* conversation objects carry this
+ * embedded `handoff` field (the real `GET /v1/conversations` response
+ * doesn't have one at all: omit it, don't send `null`). */
 export interface Handoff {
   id: string
   reason: string
@@ -242,15 +262,27 @@ export interface Handoff {
 
 export interface ConversationSummary {
   id: string
+  customer_ref: string | null
   customer_label: string
   status: ConversationStatus
-  last_message_preview: string
-  last_message_at: string
-  handoff: Handoff | null
+  channel: string
+  last_message_preview: string | null
+  last_message_at: string | null
+  created_at: string
+  updated_at: string
+  /** Mocked-only -- see the `Handoff` doc comment above. */
+  handoff?: Handoff | null
 }
 
-export interface ConversationDetail extends ConversationSummary {
+export interface ConversationListResponse {
+  conversations: ConversationSummary[]
+  next_cursor: string | null
+}
+
+export interface ConversationDetail {
+  conversation: ConversationSummary
   messages: ConversationMessage[]
+  actions: (ActionCall & { id: string; created_at: string })[]
 }
 
 export interface HandoffReplyRequest {
@@ -287,42 +319,76 @@ export interface UsageResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 4/5: chat WebSocket contract (mirrors api/app/schemas/contracts.py)
+// Phase 4: chat WebSocket contract -- mirrors api/app/agent/ws_messages.py
+// exactly (see docs/CONTRACTS.md "WebSocket wire protocol"), replacing the
+// `client_message`/`agent_token`/`agent_message`/`handoff`/`error` shape
+// Phase 3 guessed at before this backend existed.
 // ---------------------------------------------------------------------------
 
-export interface WSClientMessage {
-  type: 'client_message'
-  conversation_id: string
-  content: string
-}
-
-export interface WSAgentToken {
-  type: 'agent_token'
-  conversation_id: string
-  token: string
-}
-
-export interface WSAgentMessage {
-  type: 'agent_message'
+/** Mirrors `app/contracts/models.py::TurnResult`. */
+export interface TurnResult {
   conversation_id: string
   message_id: string
-  content: string
+  text: string
   citations: Citation[]
   actions: ActionCall[]
+  handed_off: boolean
+  handoff_reason: string | null
+  confidence: number
+  grounding_score: number | null
+  steps: AgentEvent[]
+  trace_url: string | null
 }
 
-export interface WSHandoff {
-  type: 'handoff'
-  conversation_id: string
+export interface WSUserMessage {
+  type: 'user.message'
+  text: string
+  client_msg_id: string
+}
+
+export interface WSAgentStep {
+  type: 'agent.step'
+  event: AgentEvent
+}
+
+export interface WSMessageDelta {
+  type: 'message.delta'
+  text: string
+}
+
+export interface WSMessageFinal {
+  type: 'message.final'
+  result: TurnResult
+}
+
+export interface WSHandoffStarted {
+  type: 'handoff.started'
   reason: string
-  confidence: number
+}
+
+export interface WSHumanMessage {
+  type: 'human.message'
+  text: string
+  agent_name: string
+}
+
+export interface WSHandoffEnded {
+  type: 'handoff.ended'
 }
 
 export interface WSError {
   type: 'error'
-  conversation_id: string | null
   code: string
   message: string
 }
 
-export type WSMessage = WSClientMessage | WSAgentToken | WSAgentMessage | WSHandoff | WSError
+export type ServerWSMessage =
+  | WSAgentStep
+  | WSMessageDelta
+  | WSMessageFinal
+  | WSHandoffStarted
+  | WSHumanMessage
+  | WSHandoffEnded
+  | WSError
+
+export type WSMessage = WSUserMessage | ServerWSMessage
