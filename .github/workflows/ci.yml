@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  # mirror.gcr.io instead of bare Docker Hub references -- see
+  # docs/DECISIONS.md D-004 (avoids anonymous-pull rate limiting).
+  POSTGRES_IMAGE: mirror.gcr.io/pgvector/pgvector:pg16
+  REDIS_IMAGE: mirror.gcr.io/library/redis:7-alpine
+
+jobs:
+  api:
+    name: api (ruff, mypy, pytest, openapi.json freshness)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: mirror.gcr.io/pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: supportdesk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d supportdesk"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: mirror.gcr.io/library/redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://supportdesk_app:supportdesk_app@localhost:5432/supportdesk
+      DATABASE_OWNER_URL: postgresql+asyncpg://supportdesk_owner:supportdesk_owner@localhost:5432/supportdesk
+      REDIS_URL: redis://localhost:6379/0
+      PLATFORM_ADMIN_TOKEN: ci-platform-admin-token
+      ENV: ci
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Bootstrap roles + pgvector extension
+        run: psql "postgresql://postgres:postgres@localhost:5432/supportdesk" -f infra/postgres/init.sql
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "0.11.32"
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Sync workspace dependencies
+        run: uv sync --frozen
+
+      - name: ruff (api)
+        run: cd api && uv run ruff check app tests
+
+      - name: ruff (worker)
+        run: cd worker && uv run ruff check worker
+
+      - name: mypy (api)
+        run: cd api && uv run mypy app
+
+      - name: mypy (worker)
+        run: cd worker && uv run mypy worker
+
+      - name: Run migrations
+        run: cd api && uv run alembic upgrade head
+
+      - name: pytest
+        run: cd api && uv run pytest -v
+
+      - name: openapi.json is up to date
+        run: |
+          cd api
+          cp openapi.json /tmp/openapi.committed.json
+          uv run python scripts/export_openapi.py
+          diff -u /tmp/openapi.committed.json openapi.json || {
+            echo "::error::api/openapi.json is stale. Run 'make gen-api' and commit the result."
+            exit 1
+          }
+
+  web:
+    name: web (lint, tsc, build, schema.d.ts freshness)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: lint
+        working-directory: web
+        run: pnpm run lint
+
+      - name: typecheck
+        working-directory: web
+        run: pnpm run typecheck
+
+      - name: build
+        working-directory: web
+        run: pnpm run build
+
+      - name: schema.d.ts is up to date with ../api/openapi.json
+        working-directory: web
+        run: |
+          cp src/api/schema.d.ts /tmp/schema.committed.d.ts
+          pnpm run gen:api
+          diff -u /tmp/schema.committed.d.ts src/api/schema.d.ts || {
+            echo "::error::web/src/api/schema.d.ts is stale. Run 'make gen-api' and commit the result."
+            exit 1
+          }
