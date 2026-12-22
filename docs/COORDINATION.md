@@ -975,3 +975,11 @@ merge commit to `phase-7-deploy` (`c4a02c3`); PR #2 is now cleanly
 mergeable.
 
 **Merging PR #2 into `integration` with `--no-ff`.**
+
+**Post-merge verification on `integration` itself** (new standalone
+containers, genuinely fresh database): `alembic upgrade head` -> single
+clean head through `e5c5d9561841` (Phase 7 adds no migration of its
+own). `ruff check app tests ../eval/agent` / `mypy app` -- both clean
+(130 source files). `uv run pytest -q` -> **320 passed** in 55.99s, no
+hang -- matches the pre-merge verification exactly. `integration` now
+contains Phases 0-7, all verified.
