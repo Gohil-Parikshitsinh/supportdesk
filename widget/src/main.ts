@@ -49,6 +49,10 @@ class SupportDeskWidget {
   private streamingId: string | null = null
   private panelOpen = false
   private conversationId: string | null = null
+  /** Shown as soon as the customer sends a message, cleared on the first
+   * token/final reply -- "feedback within 100ms" even though the FakeLLM
+   * (or mock socket) can take a moment to actually start streaming. */
+  private awaitingReply = false
 
   private panelEl!: HTMLDivElement
   private bubbleEl!: HTMLButtonElement
@@ -178,9 +182,14 @@ class SupportDeskWidget {
 
   private switchLang() {
     this.lang = this.lang === 'en' ? 'hi' : 'en'
+    const wasOpen = this.panelOpen
     // Re-render static strings in place without losing socket/message state.
     this.shadow.innerHTML = ''
     this.render()
+    if (wasOpen) {
+      this.panelOpen = false // togglePanel(true) below treats this as a fresh open
+      this.togglePanel(true)
+    }
   }
 
   private connect() {
@@ -198,6 +207,7 @@ class SupportDeskWidget {
   }
 
   private handleServerMessage(message: WSMessage) {
+    this.awaitingReply = false
     if (message.type === 'message.delta') {
       if (this.streamingId) {
         const existing = this.messages.find((m) => m.id === this.streamingId)
@@ -228,6 +238,7 @@ class SupportDeskWidget {
     const text = this.inputEl.value.trim()
     if (!text || !this.socket) return
     this.messages.push({ id: `user-${Date.now()}`, role: 'user', content: text, citations: [] })
+    this.awaitingReply = true
     this.renderMessages()
     const payload = { type: 'user.message' as const, text, client_msg_id: nextClientMsgId() }
     this.socket.send(JSON.stringify(payload))
@@ -236,7 +247,7 @@ class SupportDeskWidget {
 
   private renderMessages() {
     this.messagesEl.innerHTML = ''
-    if (this.messages.length === 0) {
+    if (this.messages.length === 0 && !this.awaitingReply) {
       const empty = document.createElement('p')
       empty.className = 'sd-empty'
       empty.textContent = this.t().empty
@@ -256,15 +267,45 @@ class SupportDeskWidget {
       }
       this.messagesEl.appendChild(el)
     }
+    // Only show the typing dots before the bot's first token arrives --
+    // once streaming starts, the growing message bubble itself is the
+    // feedback, so the indicator would just look like a stray reply.
+    if (this.awaitingReply && !this.streamingId) {
+      const typing = document.createElement('div')
+      typing.className = 'sd-typing'
+      typing.setAttribute('role', 'status')
+      typing.setAttribute('aria-label', this.t().connecting)
+      typing.append(document.createElement('span'), document.createElement('span'), document.createElement('span'))
+      this.messagesEl.appendChild(typing)
+    }
     this.messagesEl.scrollTop = this.messagesEl.scrollHeight
   }
 
   private togglePanel(force?: boolean) {
     this.panelOpen = force ?? !this.panelOpen
-    this.panelEl.hidden = !this.panelOpen
     if (this.panelOpen) {
+      this.panelEl.hidden = false
+      // Force layout so the opacity/transform transition runs from the
+      // "closed" state instead of jumping straight to "open".
+      void this.panelEl.offsetHeight
+      this.panelEl.classList.add('sd-panel-open')
       this.inputEl.focus()
     } else {
+      this.panelEl.classList.remove('sd-panel-open')
+      let done = false
+      const hide = () => {
+        if (done) return
+        done = true
+        this.panelEl.hidden = true
+        this.panelEl.removeEventListener('transitionend', onDone)
+      }
+      const onDone = (e: TransitionEvent) => {
+        if (e.propertyName === 'opacity') hide()
+      }
+      this.panelEl.addEventListener('transitionend', onDone)
+      // Fallback for `prefers-reduced-motion` (no transition fires at
+      // all) or any browser quirk -- never leaves the panel stuck open.
+      setTimeout(hide, 200)
       this.bubbleEl.focus()
     }
   }

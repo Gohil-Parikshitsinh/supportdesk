@@ -48,8 +48,20 @@ export const STYLES = `
   overflow: hidden;
   z-index: 2147483000;
   border: 1px solid #e5e7eb;
+  opacity: 0;
+  transform: translateY(12px) scale(0.97);
+  transition: opacity 160ms ease, transform 160ms ease;
+  pointer-events: none;
 }
 .sd-panel[hidden] { display: none; }
+.sd-panel.sd-panel-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-panel { transition: none; }
+}
 
 .sd-header {
   display: flex;
@@ -115,6 +127,32 @@ export const STYLES = `
   color: #4338ca;
   border-radius: 6px;
   padding: 1px 5px;
+}
+
+.sd-typing {
+  align-self: flex-start;
+  display: flex;
+  gap: 3px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+}
+.sd-typing span {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #9ca3af;
+  animation: sd-typing-bounce 1.2s infinite ease-in-out;
+}
+.sd-typing span:nth-child(2) { animation-delay: 0.15s; }
+.sd-typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes sd-typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.6; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-typing span { animation: none; }
 }
 
 .sd-handoff-banner {
