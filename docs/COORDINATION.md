@@ -636,3 +636,25 @@ updates only), `api/tests/conftest.py`, the new test file, and
 
 Test count: 185 -> 187 (net +2 regression tests), nothing deleted or
 weakened. Phase 4 fix round is **PASS**.
+
+## Phase 4 merged into `integration`
+
+`git merge --no-ff origin/phase-4-agent-core` (commit `e7bace2`). One
+conflict, in this file (`docs/COORDINATION.md` itself -- both branches
+had appended to it); resolved by keeping this orchestrator's fuller
+verification write-ups above and folding in the subagent's own brief
+completion note by reference rather than duplicating it. No other file
+conflicted -- `git diff --stat` of the merge matches Phase 4 branch's
+own diff exactly (77 files touched total, the one extra being this
+file).
+
+**Post-merge verification on `integration`, run after the merge commit**
+(not assumed from the branch-level verification above): dropped and
+recreated the database, re-bootstrapped via `infra/postgres/init.sql`,
+`uv sync`, `alembic upgrade head` -> single clean head chain through
+`1a9f0fad7522` (Phase 4's last migration). `ruff check` (api + worker)
+and `mypy app` / `mypy worker` -- all clean. `timeout 120 uv run
+pytest -q` -> **187 passed** in 63s (real 1m15s total), no hang, on the
+first run against this freshly created database (no pre-warming step
+run beforehand). `integration` is otherwise unchanged by this merge
+beyond Phase 4's own files. Still not merged into `main`.
