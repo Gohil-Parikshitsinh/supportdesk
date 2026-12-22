@@ -983,3 +983,55 @@ own). `ruff check app tests ../eval/agent` / `mypy app` -- both clean
 (130 source files). `uv run pytest -q` -> **320 passed** in 55.99s, no
 hang -- matches the pre-merge verification exactly. `integration` now
 contains Phases 0-7, all verified.
+
+## Post-merge wire-up: eval endpoint (PR #5) -- review: APPROVE, merged
+
+With all four wave-2 tracks merged, the UI's `EVAL` mock group still had
+a hardcoded "always mocked" fallback (Phase 6 hadn't merged when the UI
+subagent built it). A scoped follow-up subagent (branch
+`post-merge-eval-wireup`) removed that special case, regenerated
+`web/src/api/schema.d.ts` against the real merged backend, and verified
+the real endpoint end-to-end. PR #5, 4 files (+814/-50), all within
+`web/` -- confirmed.
+
+Independently verified: `schema.d.ts`'s diff is purely additive (sorted
+full-file line-set comparison: every line from the old file is present
+in the new one, zero removed) -- the regen also picked up `/v1/handoffs`
+and `/v1/usage`, which had never been regenerated after Phase 4/5 merged
+either (a genuine, safe catch-up, flagged by the subagent rather than
+silently narrowed). Quality gates re-run independently: `tsc` clean,
+lint exit 0 (pre-existing warnings only), Vitest 42/42, Playwright+axe
+29/29 -- all matching the subagent's report exactly.
+
+**One well-reasoned deviation from the literal task instructions,
+reviewed and accepted**: the subagent found that no other real-backend
+group (CONVERSATIONS/USAGE/HANDOFFS/etc.) actually migrated its hook
+from the hand-typed `pending.ts` shapes to generated `schema.d.ts`
+types -- the file's own header comment claiming they would was
+aspirational and never followed. Forcing EVAL alone through that
+migration would have been inconsistent with the codebase's real,
+established convention for no functional benefit; leaving `useEval.ts`
+unchanged and correcting the stale comment instead was the right call.
+
+**Important finding, confirmed, not fixed (out of this PR's `web/`-only
+scope, needs a product/contract decision)**: `GET /v1/eval/runs/latest`
+is gated by `require_platform_admin` (the platform operator secret), but
+the dashboard's only credential is a tenant admin API key
+(`authHeader()` in `web/src/api/client.ts` sends `Authorization: Bearer
+<tenant key>` from sessionStorage) -- independently confirmed by reading
+both sides: `api/app/core/auth.py::require_platform_admin` only accepts
+the `PLATFORM_ADMIN_TOKEN` secret, and `useEval.ts` has no other
+credential available to it. This is not a "no data yet" 404; it is a
+permanent 401 for every tenant, every time, once genuinely unmocked.
+Flagging this as a real architectural gap between Phase 6's eval API
+design (platform-level, correctly so -- a run covers every tenant's
+cases at once, so a tenant-scoped read would leak other tenants' pass
+rates/failures, a cross-tenant exposure Phase 6 correctly avoided by
+making it platform-admin-only) and the UI's single-tenant-admin
+credential model. Nobody has reconciled this yet; it needs a product
+decision (e.g. a platform-operator view separate from the tenant
+dashboard, or a tenant-scoped eval summary endpoint that filters to that
+tenant's own cases only) rather than a quick frontend fix. Recorded here
+and will be surfaced in the final summary's "Needs your action".
+
+**Verdict: APPROVE.** Merging into `integration`.
