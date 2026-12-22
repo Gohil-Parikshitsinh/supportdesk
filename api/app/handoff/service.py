@@ -302,13 +302,14 @@ class ProductionHandoffService:
                 masked=False,
             )
             session.add(message)
+            await session.flush()  # populates message.id for the audit diff below
             session.add(
                 AuditLog(
                     tenant_id=tenant_id,
                     actor=agent_name,
                     action="handoff.reply",
                     target=str(handoff.id),
-                    diff={"message_id": None},
+                    diff={"message_id": str(message.id)},
                 )
             )
             await session.commit()

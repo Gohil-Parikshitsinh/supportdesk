@@ -256,3 +256,45 @@ async def test_widget_key_cannot_reach_handoffs(client: httpx.AsyncClient, tenan
         "/v1/handoffs", headers={"Authorization": f"Bearer {widget_key}"}
     )
     assert resp.status_code == 403, resp.text
+
+
+async def test_every_state_change_writes_an_audit_log_row(
+    client: httpx.AsyncClient, tenant_factory, fake_llm
+) -> None:
+    from sqlalchemy import select
+
+    from app.db.session import get_session_factory, set_tenant_context
+    from app.models.audit_log import AuditLog
+
+    tenant = await tenant_factory()
+    tenant["headers"] = {"Authorization": f"Bearer {tenant['admin_key']}"}
+    tenant_id = uuid.UUID(tenant["tenant_id"])
+    conversation_id = await _make_conversation(client, tenant)
+    handoff_id = await _escalate(tenant_id, conversation_id)
+
+    await client.post(
+        f"/v1/handoffs/{handoff_id}/claim", json={"agent_name": "sam"}, headers=tenant["headers"]
+    )
+    await client.post(
+        f"/v1/handoffs/{handoff_id}/reply", json={"content": "hi"}, headers=tenant["headers"]
+    )
+    await client.post(
+        f"/v1/handoffs/{handoff_id}/resolve",
+        json={"hand_back_to_bot": True},
+        headers=tenant["headers"],
+    )
+
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        await set_tenant_context(session, tenant_id)
+        result = await session.execute(
+            select(AuditLog.action).where(AuditLog.target == str(handoff_id))
+        )
+        actions = {row[0] for row in result.all()}
+
+    assert actions == {
+        "handoff.created",
+        "handoff.claimed",
+        "handoff.reply",
+        "handoff.resolved",
+    }
