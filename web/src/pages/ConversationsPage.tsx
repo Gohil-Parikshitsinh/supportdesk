@@ -6,9 +6,9 @@ import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ErrorState } from '@/components/common/ErrorState'
 import { PageHeader } from '@/components/common/PageHeader'
+import { SegmentedControl } from '@/components/common/SegmentedControl'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConversations } from '@/hooks/useConversations'
 
 import type { ConversationStatus } from '@/api/pending'
@@ -27,14 +27,17 @@ export function ConversationsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader title="Conversations" description="Every conversation the agent has handled." />
 
-      <Tabs value={status} onValueChange={(v) => setStatus(v as ConversationStatus | 'all')}>
-        <TabsList>
-          <TabsTrigger value="all">All</TabsTrigger>
-          <TabsTrigger value="open">Open</TabsTrigger>
-          <TabsTrigger value="escalated">Escalated</TabsTrigger>
-          <TabsTrigger value="resolved">Resolved</TabsTrigger>
-        </TabsList>
-      </Tabs>
+      <SegmentedControl
+        label="Filter by status"
+        value={status}
+        onChange={setStatus}
+        options={[
+          { value: 'all', label: 'All' },
+          { value: 'open', label: 'Open' },
+          { value: 'escalated', label: 'Escalated' },
+          { value: 'resolved', label: 'Resolved' },
+        ]}
+      />
 
       <Card>
         <CardContent className="py-4">

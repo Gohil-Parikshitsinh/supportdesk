@@ -12,13 +12,12 @@ export default defineConfig({
       '@': path.resolve(import.meta.dirname, './src'),
     },
   },
-  server: {
-    proxy: {
-      '/api': {
-        target: process.env.VITE_API_BASE_URL ?? 'http://localhost:8000',
-        changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/api/, ''),
-      },
-    },
-  },
+  // Phase 3 (P3-011, see docs/DECISIONS.md): the Phase 0 scaffold's dev
+  // proxy rule for `/api` was dead code -- every request goes straight to
+  // the absolute `VITE_API_BASE_URL` (see src/api/client.ts), never a
+  // relative `/api/...` path -- and it actively broke this phase's own
+  // `/api-keys` client route: Vite's proxy path matching is a plain
+  // string-prefix match, so `/api` matched `/api-keys` too and silently
+  // forwarded that page load to the (often not-running) backend,
+  // producing a blank page/502 instead of the API keys screen. Removed.
 })

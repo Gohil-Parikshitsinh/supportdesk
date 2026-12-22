@@ -321,3 +321,21 @@ access from the inbox anyway (reply/resolve need the thread), so reusing
 the conversations list + an embedded handoff object is the smallest
 addition consistent with the given contract. Flagged in Merge notes so
 Phase 4/5 can confirm or correct the shape.
+
+## P3-011: Removed the Phase 0 scaffold's dev-server `/api` proxy
+
+**Context**: `web/vite.config.ts` had a `server.proxy['/api']` rule from
+Phase 0's skeleton, forwarding to `VITE_API_BASE_URL`. It was never
+actually used -- `src/api/client.ts` always calls the absolute
+`VITE_API_BASE_URL` directly, never a relative `/api/...` path -- and
+Vite matches proxy paths by plain string prefix, so it silently matched
+this phase's own `/api-keys` client route too, forwarding that page's
+HTML request to the backend (often not running) and breaking the
+screen with a blank page / `ERR_HTTP_RESPONSE_CODE_FAILURE`, caught by
+the Playwright accessibility check for that route.
+
+**Decision**: Removed the proxy rule entirely.
+
+**Reason**: It was dead code doing active harm; nothing in the app ever
+relied on it, and keeping it would mean every future route starting
+with `/api...` risks the same collision.

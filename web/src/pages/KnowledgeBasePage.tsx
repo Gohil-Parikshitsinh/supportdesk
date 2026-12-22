@@ -26,35 +26,44 @@ function DropZone({ onFiles }: { onFiles: (files: FileList) => void }) {
   const inputRef = React.useRef<HTMLInputElement>(null)
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label="Upload documents: drag and drop or press Enter to browse"
-      onClick={() => inputRef.current?.click()}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click()
-      }}
-      onDragOver={(e) => {
-        e.preventDefault()
-        setDragging(true)
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(e) => {
-        e.preventDefault()
-        setDragging(false)
-        if (e.dataTransfer.files.length > 0) onFiles(e.dataTransfer.files)
-      }}
-      className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-8 text-center transition-colors ${
-        dragging ? 'border-primary bg-accent/40' : 'hover:bg-accent/20'
-      }`}
-    >
-      <UploadCloudIcon className="text-muted-foreground size-8" aria-hidden="true" />
-      <p className="text-sm font-medium">Drop a file here, or click to browse</p>
-      <p className="text-muted-foreground text-xs">PDF, DOCX, TXT -- up to 20 MB</p>
+    // The hidden file input is a *sibling* of the clickable role="button"
+    // area, not a descendant -- axe's `nested-interactive` check (focusable
+    // controls must not nest) correctly flags an <input> nested inside a
+    // role="button" element, since that confuses assistive tech about
+    // which element is actually interactive.
+    <div>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label="Upload documents: drag and drop or press Enter to browse"
+        onClick={() => inputRef.current?.click()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click()
+        }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setDragging(true)
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragging(false)
+          if (e.dataTransfer.files.length > 0) onFiles(e.dataTransfer.files)
+        }}
+        className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-8 text-center transition-colors ${
+          dragging ? 'border-primary bg-accent/40' : 'hover:bg-accent/20'
+        }`}
+      >
+        <UploadCloudIcon className="text-muted-foreground size-8" aria-hidden="true" />
+        <p className="text-sm font-medium">Drop a file here, or click to browse</p>
+        <p className="text-muted-foreground text-xs">PDF, DOCX, TXT -- up to 20 MB</p>
+      </div>
       <input
         ref={inputRef}
         type="file"
         className="sr-only"
+        aria-hidden="true"
+        tabIndex={-1}
         onChange={(e) => e.target.files && onFiles(e.target.files)}
       />
     </div>

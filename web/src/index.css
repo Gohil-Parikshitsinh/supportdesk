@@ -22,7 +22,10 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  /* 0.556 measured 4.34:1 on --muted (#f5f5f5), just under WCAG AA's
+     4.5:1 for normal text (caught by the axe a11y Playwright check on
+     the inactive-tab-trigger case) -- darkened slightly for margin. */
+  --muted-foreground: oklch(0.48 0 0);
   --accent: oklch(0.94 0.03 265);
   --accent-foreground: oklch(0.33 0.15 265);
   --destructive: oklch(0.577 0.245 27.325);
@@ -30,17 +33,25 @@
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.6 0.17 265);
-  --success: oklch(0.6 0.15 150);
+  /* Darkened from the shadcn-default-ish oklch(0.6 ...) -- that only
+     measured 3.70:1 against white as plain text (used e.g. by
+     CopyButton's confirmation icon), under WCAG AA's 4.5:1 for normal
+     text. Verified with web/contrast-check.mjs. */
+  --success: oklch(0.45 0.13 150);
   --success-foreground: oklch(0.985 0 0);
 
   /* Status colours (P3-005): one green/amber/red vocabulary shared by
      document status (ready/processing/failed) and action verdicts
-     (allow/deny/escalate). */
-  --status-ready: oklch(0.6 0.15 150);
+     (allow/deny/escalate). Each is darkened enough to hit 4.5:1 as text
+     both on the page background *and* on its own translucent badge
+     fill (the harder of the two cases -- see web/contrast-check.mjs),
+     independent of --destructive (which stays as shadcn's default for
+     solid-fill buttons, a different, already-compliant contrast case). */
+  --status-ready: oklch(0.45 0.13 150);
   --status-ready-foreground: oklch(0.985 0 0);
-  --status-processing: oklch(0.75 0.16 85);
-  --status-processing-foreground: oklch(0.2 0 0);
-  --status-failed: oklch(0.577 0.245 27.325);
+  --status-processing: oklch(0.45 0.14 55);
+  --status-processing-foreground: oklch(0.985 0 0);
+  --status-failed: oklch(0.5 0.22 27);
   --status-failed-foreground: oklch(0.985 0 0);
   --status-uploaded: oklch(0.556 0 0);
   --status-uploaded-foreground: oklch(0.985 0 0);
