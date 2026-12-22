@@ -1,14 +1,22 @@
 /**
- * Hand-typed request/response shapes for endpoints that don't exist on
+ * Hand-typed request/response shapes for endpoints that didn't exist on
  * `phase-0` yet (Phase 1 retrieval, Phase 2 config/tools/webhooks,
- * Phase 4/5 conversations/handoffs/usage/chat-ws). These are typed from
- * the contract given in prompts/phase-3-frontend-prompt.md *exactly* --
- * no extra fields invented. Where the contract was ambiguous, the
+ * Phase 4/5 conversations/handoffs/usage/chat-ws, Phase 6 eval). These
+ * are typed from the contract given in prompts/phase-3-frontend-prompt.md
+ * (and, for eval, prompts/phase-ui-product-prompt.md) *exactly* -- no
+ * extra fields invented. Where the contract was ambiguous, the
  * assumption is marked `// PENDING` and recorded in docs/DECISIONS.md.
  *
- * Once a group's real backend merges, swap its MSW handler group off
- * (`VITE_USE_MOCKS_<GROUP>=false`) and point its hook at a generated
- * `schema.d.ts` type instead of the matching type below.
+ * Once a group's real backend merges, its MSW handler group can simply
+ * be switched off (`VITE_USE_MOCKS_<GROUP>=false`) -- per docs/DECISIONS.md
+ * P3-007, every group that has gone real so far (RETRIEVAL, CONFIG,
+ * TOOLS, WEBHOOKS, CONVERSATIONS, USAGE, HANDOFFS, EVAL) kept its hook on
+ * `pendingRequest` and the hand-typed shape below rather than switching
+ * to a generated `schema.d.ts` type: the shapes here were already typed
+ * to match the real contract exactly, `pendingRequest` works unchanged
+ * against the real API or MSW, and `schema.d.ts`'s `openapi-fetch` client
+ * (`@/api/client`) is reserved for the original Phase 0 endpoints
+ * (health, api-keys, me).
  */
 
 // ---------------------------------------------------------------------------
@@ -360,11 +368,10 @@ export interface UsageResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 6: eval results -- PENDING, Phase 6 has not merged into
-// `integration` yet. Typed exactly from the contract given in
-// prompts/phase-ui-product-prompt.md; MSW-mocked (group `EVAL`) until the
-// real `GET /v1/eval/runs/latest` exists. See docs/DESIGN.md "PENDING for
-// backend phases".
+// Phase 6: eval results -- matches the merged `GET /v1/eval/runs/latest`
+// contract exactly (`api/app/schemas/eval.py::EvalRunPayload`), which was
+// already shaped identically to the Phase 3 guess below, so no field
+// changes were needed once Phase 6 merged.
 // ---------------------------------------------------------------------------
 
 export interface EvalCategoryResult {
