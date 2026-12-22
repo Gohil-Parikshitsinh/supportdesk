@@ -176,3 +176,43 @@ that reach into the classic `typescript` package's JS compiler API.
 (`tsc`, `openapi-typescript`, Vite's type-checking) is written against;
 5.x is still fully "TypeScript strict mode" per the Phase 0 requirement,
 and resolves the crash without patching a third-party tool.
+
+## D-008: Docker build network/CA, and a pinned pnpm version
+
+**Context**: Validating `docker build` in this sandboxed environment hit
+two distinct issues, both specific to the sandbox rather than the images
+themselves:
+
+1. Build containers can't reach this session's egress proxy at
+   `127.0.0.1:41069` or trust its CA by default (containers get their own
+   network namespace unless built with `--network host`), so `pip
+   install uv` and `pnpm install` both failed TLS verification / DNS
+   resolution.
+2. Once routed through the proxy, `pnpm install` still failed: corepack
+   auto-installed the newest pnpm (12.30.1), whose new default
+   supply-chain policy rejects any lockfile entry published within the
+   last ~24h (`ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`) -- and several
+   transitive packages resolved on this date were that fresh.
+
+**Decision**: Both Dockerfiles accept an optional `BUILD_HTTPS_PROXY`
+build arg (empty/no-op by default) and an optional `build-proxy-ca.cr[t]`
+file in the build context (the bracket-glob `COPY` pattern makes it a
+no-op when absent, never a hard failure) to add one extra trusted CA for
+the duration of the build only (`HTTPS_PROXY` is reset to empty before
+the final image layer). Neither is set in `docker-compose.yml`, so a
+normal `make up` outside this sandbox never touches either -- validation
+here invoked `docker build --network host --build-arg
+BUILD_HTTPS_PROXY=http://127.0.0.1:41069 ...` directly, with
+`/root/.ccr/ca-bundle.crt` copied to a gitignored `build-proxy-ca.crt` in
+each build context. Separately, `web/package.json` now pins
+`"packageManager": "pnpm@10.28.0"` so corepack installs that exact
+version instead of silently taking whatever is newest.
+
+**Reason**: Keeps the committed Dockerfiles honest for real use (no
+sandbox-specific network assumptions baked into default behavior) while
+still being provably buildable here; matches this file's own prior
+guidance in `/root/.ccr/README.md` for `docker build`. Pinning pnpm via
+`packageManager` is good practice regardless of the sandbox (reproducible
+installs across machines/CI) and happens to sidestep the new release-age
+policy, which is a real, generally-useful pnpm feature, not something to
+disable.
