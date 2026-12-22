@@ -918,3 +918,12 @@ this session where independent re-verification found nothing to correct,
 not even a minor one.
 
 **Verdict: PASS. Merging into `integration` with `--no-ff`.**
+
+Merged as PR #4 (`gh api -X PUT .../pulls/4/merge -f merge_method=merge`
+-> commit `1cd57e7`, a real merge commit). **Post-merge verification on
+`integration` itself** (new standalone containers, genuinely fresh
+database): `alembic upgrade head` -> single clean head through
+`e5c5d9561841`. `ruff check app tests ../eval/agent` / `mypy app` --
+both clean (125 source files). `uv run pytest -q` -> **306 passed** in
+59.94s, no hang -- matches the pre-merge independent verification
+exactly. `integration` now contains Phases 0-6, all verified.
