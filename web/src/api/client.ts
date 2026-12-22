@@ -8,15 +8,18 @@ export const apiClient = createClient<paths>({ baseUrl: API_BASE_URL })
 
 const API_KEY_STORAGE_KEY = 'supportdesk.apiKey'
 
+// sessionStorage, not localStorage: per docs/DECISIONS.md P3-006, there's
+// no dashboard user/session model in this phase, so "signed in" means
+// "this tab holds an admin API key" and it's gone when the tab closes.
 export function getStoredApiKey(): string | null {
-  return window.localStorage.getItem(API_KEY_STORAGE_KEY)
+  return window.sessionStorage.getItem(API_KEY_STORAGE_KEY)
 }
 
 export function setStoredApiKey(key: string | null): void {
   if (key) {
-    window.localStorage.setItem(API_KEY_STORAGE_KEY, key)
+    window.sessionStorage.setItem(API_KEY_STORAGE_KEY, key)
   } else {
-    window.localStorage.removeItem(API_KEY_STORAGE_KEY)
+    window.sessionStorage.removeItem(API_KEY_STORAGE_KEY)
   }
 }
 

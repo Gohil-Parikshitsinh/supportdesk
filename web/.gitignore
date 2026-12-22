@@ -12,6 +12,11 @@ dist
 dist-ssr
 *.local
 
+# Phase 3: web/.env holds only the non-secret VITE_USE_MOCKS* flags (see
+# docs/DECISIONS.md P3-007) -- committed on purpose so `pnpm dev` works
+# out of the box; override the root .gitignore's blanket `.env` rule.
+!.env
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
