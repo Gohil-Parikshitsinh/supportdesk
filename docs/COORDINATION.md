@@ -285,3 +285,58 @@ Re-verified independently:
   work for the switch-off-mocks step, not scope or quality defects.
 
 Phase 3 is **PASS**, round 0.
+
+## Integration merges (phase-0 -> phase-2 -> phase-1 -> phase-3)
+
+All three phases merged into `integration` in the fixed order, each
+`git merge --no-ff`:
+
+1. **phase-2-config-tools**: clean merge, zero conflicts.
+2. **phase-1-retrieval**: 7 conflicts (`README.md`, `api/app/core/config.py`,
+   `api/app/main.py`, `api/openapi.json`, `api/scripts/seed.py`,
+   `docs/ARCHITECTURE.md`, `uv.lock`) -- every one was two independent
+   additive sections/imports/env-vars from the two phases (both built in
+   parallel from the same `phase-0` base), resolved by keeping both
+   sides (never discarding either phase's content); `api/openapi.json`
+   and `uv.lock` were regenerated from the merged code rather than
+   hand-merged. **Migration head conflict**: both phases' new migrations
+   had `down_revision = fcd2cbf6bc8a` (Phase 0's last head) since neither
+   could see the other's work. Rebased Phase 1's `4c962279761e` onto
+   Phase 2's `8ea5627d6fd5` (edited `down_revision` only, no content
+   change) rather than an `alembic merge` branch point, since both are
+   simple linear DDL changes with no real semantic conflict between them.
+   Verified: `alembic heads` -> exactly one head
+   (`1621ef4132c8 -> fcd2cbf6bc8a -> 8ea5627d6fd5 -> 4c962279761e`),
+   `alembic upgrade head` on a dropped-and-recreated database applies
+   cleanly end to end.
+   - **Real bug found and fixed here** (not a scope/conflict issue): the
+     full test suite failed one test after merging
+     (`test_retrieval_endpoint.py::test_admin_key_gets_cited_results`,
+     `celery.exceptions.TimeoutError`) because `RETRIEVAL_FAKE_PROVIDERS`
+     was never set in `.github/workflows/ci.yml`'s api job env, so the
+     live `/v1/retrieval/search` endpoint tried the real Celery-RPC
+     embedding provider with no worker present to service the task.
+     Phase 1's own local `.env` already set this correctly, but it never
+     made it into the committed CI workflow. Fixed by adding
+     `RETRIEVAL_FAKE_PROVIDERS: "true"` to that job's env (matching the
+     exact value/reasoning Phase 1 itself documented), not by weakening
+     or skipping the test. Re-ran: **89/89 passed**.
+3. **phase-3-frontend**: 2 conflicts (`Makefile`, `docs/DECISIONS.md`),
+   both the same "two independently-appended sections" shape, resolved
+   by keeping both. `web/src/api/schema.d.ts` regenerated against the
+   now-merged `api/openapi.json` (now with real Phase 1/2 endpoints) --
+   `tsc -b` still clean, confirming Phase 3's real-endpoint consumers
+   (`/v1/me`, `/v1/api-keys`) type-check against the real generated
+   types, not just its own `pending.ts` fixtures.
+
+**Post-merge verification on `integration` (all re-run by me after all
+three merges, not assumed from any single phase's own report)**:
+- `ruff check` clean (api 83 files, worker 14 files).
+- `mypy --strict` clean (api, worker).
+- Single Alembic head; `alembic upgrade head` on a fresh database.
+- `pytest -v` in `api/`: **89 passed**.
+- `web`: fresh `pnpm install`, `pnpm run lint` (0 errors), `pnpm run
+  typecheck` (clean), `pnpm run test` (**20/20**), `pnpm run build`
+  (succeeds), `pnpm run e2e` (**15/15** Playwright, smoke + accessibility).
+- `widget`: fresh `pnpm install`, `pnpm run build`, `pnpm run size` ->
+  **4.2 KB gzipped** (budget 60 KB).
