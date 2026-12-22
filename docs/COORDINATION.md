@@ -406,3 +406,43 @@ secured, a config uploaded+activated, a webhook registered.
   Guidelines). The mismatches needed for that are fully catalogued above
   (Phase 1/Phase 3 verification entries) so whoever picks this up next
   has the exact list rather than having to rediscover it.
+
+## Fix session (before Phase 4) -- all 3 items resolved
+
+Per explicit user request, before starting Phase 4: confirmed/completed
+the three concrete fixable items identified during Phase 1-3 integration
+(see "Integration checks" above):
+
+1. **CI `RETRIEVAL_FAKE_PROVIDERS` env var** -- already done during the
+   Phase 1 merge (commit `e9a75aa`), reconfirmed present in
+   `.github/workflows/ci.yml`.
+2. **Worker ingestion fakes-override** (D-009) -- implemented and
+   verified live: fresh tenant, real document upload, a real local
+   worker process with `RETRIEVAL_FAKE_PROVIDERS=true` exported -> task
+   succeeded in ~0.1s (no huggingface.co retries), document reached
+   `status=ready`, and a subsequent `/v1/retrieval/search` call returned
+   real cited results from the newly-created chunks. `89/89` pytest still
+   pass.
+3. **`citation` vs `citation_label` contract mismatch** -- fixed in
+   `web/src/api/pending.ts` (`RetrievalResult.citation_label: string` ->
+   `RetrievalResult.citation: {chunk_id, document_id, label}`, matching
+   the real merged `RetrievedChunkOut`), plus its one real consumer
+   (`KnowledgeBasePage.tsx`) and the MSW mock handler
+   (`src/mocks/handlers/retrieval.ts`). The separate Phase 4/5
+   `Citation` type (`messages.citations`, still fully mocked, no real
+   endpoint merged yet) was left untouched -- out of scope for this fix,
+   and Phase 4's own prompt defines that shape correctly already.
+   `20/20` Vitest and `15/15` Playwright still pass; `tsc -b` clean.
+
+All three committed on `integration` (`bce62b8`), pushed. `integration`
+is otherwise unchanged (still not merged into `main`).
+
+## Phase 4 (Agent core)
+
+Launching per explicit user instruction: run as a subagent (same pattern
+as Phases 1-3), branch `phase-4-agent-core` from `integration`, worktree
+`../supportdesk-phase-4`, `LLM_PROVIDER=fake` for all tests (no real LLM
+calls anywhere in this environment), I verify against the prompt's own
+Definition of Done myself, **do not merge** into `integration` (explicit
+user instruction -- this is a bigger decision than the orchestration
+default, given it depends on a real-vs-fake LLM choice), and report back.
