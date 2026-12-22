@@ -1035,3 +1035,36 @@ tenant's own cases only) rather than a quick frontend fix. Recorded here
 and will be surfaced in the final summary's "Needs your action".
 
 **Verdict: APPROVE.** Merging into `integration`.
+
+## Integration check found a real regression: document upload broken post-Phase-7
+
+As part of the final, full-stack integration verification (bring up the
+real `docker-compose.yml` dev stack from clean, fresh volumes, `make
+seed`), **`make seed` failed**: every document upload returned a server
+error. `docker compose logs api` showed the real cause:
+```
+PermissionError: [Errno 13] Permission denied: '/data/documents/<uuid>'
+```
+Root cause confirmed by reading the Dockerfile and both compose files:
+Phase 7's non-root hardening (`USER 10001` in both the `api` and
+`worker` stages) means neither process can write to `/data/documents`
+any more -- that path is a named-volume mount point
+(`documents_data:/data/documents`, identical in `docker-compose.yml` and
+`docker-compose.prod.yml`) that the Dockerfile never creates or chowns
+before the `USER` switch, so Docker initializes the volume as
+`root:root` on first mount. This is a real, reproducible regression
+affecting core product functionality (document upload/ingestion, the
+very first step of the product's own demo script) in **both** the dev
+and prod stacks -- missed by every individual phase's own verification
+(Phase 7's checks exercised chat/backup/rollback but not a document
+upload; nobody re-ran `make seed` against the dev stack after Phase 7
+merged until this final integration pass). This is exactly the kind of
+issue the final "integration checks" step exists to catch.
+
+Not fixing this myself (feature-code changes go through a subagent, not
+the orchestrator). Launching a narrowly scoped fix subagent on branch
+`fix-nonroot-documents-volume` (worktree
+`/home/user/supportdesk-fix-docs-volume`) to pre-create and chown
+`/data/documents` for both the `api` and `worker` Dockerfile stages, and
+verify with a real document upload through to `ready` status against
+both stacks.
