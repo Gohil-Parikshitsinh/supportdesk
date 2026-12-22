@@ -890,3 +890,68 @@ after the fix: the chat turn returned in well under a second.
 a code path that can race against the very request triggering it --
 this is a correctness fix (eliminates a real deadlock on every fresh
 container's first turn), not a workaround.
+
+## P4-010: Test suite deadlocked on a genuinely fresh database (checkpoint schema warmup)
+
+**Context**: P4-009's fix only covers the real process (`app/main.py`'s
+FastAPI lifespan hook). `tests/conftest.py`'s `client` fixture builds the
+app via `httpx.ASGITransport` *without* running that lifespan, so every
+pytest run still relied on the lazy fallback inside
+`checkpointer_for_turn()` -- and P4-009's claim that this "never raced in
+practice" was wrong. An independent verification pass reproduced a
+genuine, 100%-reproducible self-deadlock: dropping and recreating the
+database, running `alembic upgrade head` (which does not manage these
+LangGraph-owned tables), then running the full suite (or a single
+scenario test alone) hung forever on the very first test that exercises
+the agent graph -- confirmed via `pg_stat_activity`/`pg_locks`: one
+backend `active` on `CREATE INDEX CONCURRENTLY ... ON
+checkpoints(thread_id)` waiting on a `virtualxid`, another `idle in
+transaction` holding it (that test's own `set_tenant_context()` session,
+opened by the very request that triggered the lazy setup call). This
+also meant CI (`.github/workflows/ci.yml`'s `api` job) would hang on
+every run, since its Postgres service container starts fresh each time
+and nothing pre-warms the checkpoint schema before `pytest -v`.
+
+**Decision**: Added a session-scoped, autouse fixture in
+`tests/conftest.py` (`_warm_checkpointer_schema_before_suite`) that calls
+`ensure_checkpointer_schema()` directly, once, before any test in the
+suite runs -- session-scoped autouse fixtures are always set up before
+any function-scoped fixture or test body, even for the very first test,
+so no test can be the one that triggers the lazy path for the first time
+against an unwarmed database. Chose a plain fixture that calls the
+function directly over wrapping `asgi_lifespan.LifespanManager` around
+the `client` fixture's `ASGITransport`, because several tests (e.g.
+`test_chat_ws_contract.py`'s raw-websocket-handshake tests) build their
+own `ASGITransport` without requesting the `client` fixture at all --
+a fix scoped to `client` alone would not have covered them, and would
+still only warm the schema on each test's first use of `client` rather
+than once, deterministically, before the suite starts. No CI workflow
+change was needed: the fixture runs automatically as part of
+`uv run pytest`, including CI's fresh Postgres service container.
+
+Added `api/tests/test_checkpointer_schema_warmup.py`: one test asserting
+the precondition the fix relies on (checkpoint tables already exist and
+`_schema_ready` is already `True` before that test's own body starts),
+and one that runs a real chat turn bounded by `asyncio.wait_for(...,
+timeout=15)`, so a future regression fails fast with a clear
+`TimeoutError` instead of hanging the test process and CI until the
+job-level timeout. A true "drop the tables and run a real turn against a
+fresh database" reproduction is not done *inside* this suite -- doing so
+would require resetting `ensure_checkpointer_schema`'s module-level
+`_schema_ready` flag and dropping the tables mid-session, which would
+re-deadlock that very test (nothing has changed about
+`checkpointer_for_turn()`'s lazy path itself being vulnerable in
+isolation; the fix is entirely about never letting it run first against
+an unwarmed database). That full reproduction is instead run manually,
+end to end: `DROP DATABASE`+recreate+`infra/postgres/init.sql`+
+`alembic upgrade head`, then `timeout 120 uv run pytest -q`, confirming
+it exits with a real pass/fail well under the timeout rather than being
+killed by it. Done twice (full suite, and the single scenario test
+alone) -- see docs/COORDINATION.md for that run's real output.
+
+**Reason**: The schema warmup has to happen before the very first
+transaction of the very first test opens, on every run, not "usually" --
+a fixture that only sometimes runs early (gated behind a specific
+fixture some tests don't use) or that relies on timing happening to work
+out is exactly the kind of fix that looks right until a fresh database
+proves otherwise.

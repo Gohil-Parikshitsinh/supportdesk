@@ -6,9 +6,15 @@ docs/ARCHITECTURE.md "Phase 4: Agent core" for the thread_id convention
 `ensure_checkpointer_schema()` runs the library's own idempotent
 `CREATE TABLE IF NOT EXISTS` migration (as the owner role, which has
 CREATE) and then grants the unprivileged app role exactly the DML it
-needs -- called lazily, once per process, right before the first turn
-ever runs (not at import time: tests construct the FastAPI app without
-running its lifespan, and this must still work for them).
+needs. The real process warms this once at startup, via `app/main.py`'s
+FastAPI lifespan hook, before it ever accepts a request -- not lazily
+inside a turn, since the DDL this issues (`CREATE INDEX CONCURRENTLY`)
+deadlocks against any already-open transaction, including the very
+request that would trigger it (see docs/DECISIONS.md P4-009/P4-010). The
+call here stays as an idempotent fallback (checked via `_schema_ready`)
+for anything that doesn't go through that lifespan -- in practice only
+`tests/conftest.py`'s session-scoped warmup fixture, which calls it
+directly, before any test's own transaction can open.
 
 No connection pool: `checkpointer_for_turn()` opens one dedicated
 `AsyncConnection` per turn (closed when the `async with` block that

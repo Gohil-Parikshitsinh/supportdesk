@@ -39,9 +39,11 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # from inside a request would wait on that same request's own
     # still-open `get_db()` transaction, deadlocking forever. See
     # docs/DECISIONS.md P4-003/P4-009. `tests/conftest.py`'s `client`
-    # fixture builds the ASGI app without running this lifespan, so
-    # tests still rely on the lazy call in `checkpointer_for_turn()` --
-    # idempotent either way (`_schema_ready` is checked first).
+    # fixture builds the ASGI app without running this lifespan, so the
+    # test suite instead warms this via its own session-scoped fixture,
+    # before any test can open a transaction (see docs/DECISIONS.md
+    # P4-010) -- idempotent either way (`_schema_ready` is checked
+    # first).
     await ensure_checkpointer_schema()
     yield
 
