@@ -46,6 +46,15 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       PLATFORM_ADMIN_TOKEN: ci-platform-admin-token
       ENV: ci
+      # Phase 1: CI has no worker process to service the real Celery-RPC
+      # embedding/reranker round trip (WorkerEmbeddingProvider/WorkerReranker),
+      # and even if it did, this sandbox can't download BAAI/bge-m3 /
+      # BAAI/bge-reranker-v2-m3 anyway (see docs/DECISIONS.md P1-001). The
+      # retrieval endpoint test otherwise times out waiting on a task no
+      # worker ever picks up -- found during integration verification
+      # (see docs/COORDINATION.md), fixed here to match what Phase 1's own
+      # local .env already did.
+      RETRIEVAL_FAKE_PROVIDERS: "true"
 
     steps:
       - uses: actions/checkout@v4
