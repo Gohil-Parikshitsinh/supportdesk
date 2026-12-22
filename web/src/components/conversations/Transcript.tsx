@@ -2,6 +2,7 @@ import { cn } from '@/lib/utils'
 import { ActionCallCard } from '@/components/chat/ActionCallCard'
 import { CitationChip } from '@/components/chat/CitationChip'
 import { StepTimeline } from '@/components/chat/StepTimeline'
+import { formatRelativeTime } from '@/lib/format'
 
 import type { ConversationMessage, MessageRole } from '@/api/pending'
 
@@ -25,8 +26,12 @@ export function Transcript({ messages }: { messages: ConversationMessage[] }) {
         >
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium">{ROLE_LABEL[message.role]}</span>
-            <time dateTime={message.created_at} className="text-muted-foreground">
-              {new Date(message.created_at).toLocaleString()}
+            <time
+              dateTime={message.created_at}
+              title={new Date(message.created_at).toLocaleString()}
+              className="text-muted-foreground"
+            >
+              {formatRelativeTime(message.created_at)}
             </time>
           </div>
           <p className="text-sm whitespace-pre-wrap">{message.content}</p>

@@ -67,6 +67,9 @@ async function main() {
     await page.screenshot({ path: path.join(OUT_DIR, `${name}.png`) })
   }
 
+  // Every signed-in screen, at both breakpoints, in both themes -- the
+  // audit rubric (docs/DESIGN.md "UI audit") requires 375px and 1440px,
+  // light and dark, per screen, not just a representative few.
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext()
     await context.addInitScript((t) => window.localStorage.setItem('supportdesk.theme', t), theme)
@@ -82,32 +85,39 @@ async function main() {
     await page.waitForTimeout(500)
     const firstLink = await page.locator('a[href^="/conversations/"]').first().getAttribute('href')
 
-    await shot(page, '/', `overview-${theme}`)
-    await shot(page, '/knowledge-base', `knowledge-base-${theme}`)
-    await shot(page, '/config', `config-${theme}`)
-    await shot(page, '/tools', `tools-${theme}`)
-    await shot(page, '/webhooks', `webhooks-${theme}`)
-    await shot(page, '/api-keys', `api-keys-${theme}`)
-    await shot(page, '/conversations', `conversations-${theme}`)
-    if (firstLink) await shot(page, firstLink, `conversation-detail-${theme}`)
-    await shot(page, '/handoffs', `handoffs-${theme}`)
-    await shot(page, '/playground', `playground-${theme}`)
-    await shot(page, '/styleguide', `styleguide-${theme}`)
+    const routes = [
+      ['/overview', 'overview'],
+      ['/knowledge-base', 'knowledge-base'],
+      ['/config', 'config'],
+      ['/tools', 'tools'],
+      ['/webhooks', 'webhooks'],
+      ['/api-keys', 'api-keys'],
+      ['/conversations', 'conversations'],
+      [firstLink, 'conversation-detail'],
+      ['/handoffs', 'handoffs'],
+      ['/eval', 'eval'],
+      ['/playground', 'playground'],
+      ['/styleguide', 'styleguide'],
+    ]
 
-    // Mobile (375px) for a couple of representative screens.
-    await shot(page, '/', `overview-${theme}-mobile`, { width: 375, height: 812 })
-    await shot(page, '/knowledge-base', `knowledge-base-${theme}-mobile`, { width: 375, height: 812 })
-    await shot(page, '/handoffs', `handoffs-${theme}-mobile`, { width: 375, height: 812 })
+    for (const [route, name] of routes) {
+      if (!route) continue
+      await shot(page, route, `${name}-${theme}`)
+      await shot(page, route, `${name}-${theme}-mobile`, { width: 375, height: 812 })
+    }
 
     await context.close()
   }
 
-  // Sign-in screen itself, signed out, both themes.
+  // Sign-in and the public landing page, signed out, both themes.
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext()
     await context.addInitScript((t) => window.localStorage.setItem('supportdesk.theme', t), theme)
     const page = await context.newPage()
     await shot(page, '/sign-in', `sign-in-${theme}`)
+    await shot(page, '/sign-in', `sign-in-${theme}-mobile`, { width: 375, height: 812 })
+    await shot(page, '/', `landing-${theme}`)
+    await shot(page, '/', `landing-${theme}-mobile`, { width: 375, height: 812 })
     await context.close()
   }
 

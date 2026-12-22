@@ -31,7 +31,7 @@ export function SignInPage() {
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
-  if (apiKey) return <Navigate to="/" replace />
+  if (apiKey) return <Navigate to="/overview" replace />
 
   async function onSubmit(values: FormValues) {
     setVerifyError(null)

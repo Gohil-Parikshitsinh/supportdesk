@@ -142,7 +142,7 @@ function ToolRow({ tool }: { tool: ToolSummary }) {
         ) : (
           <button
             type="button"
-            className="truncate text-left text-sm hover:underline"
+            className="block w-full truncate text-left text-sm hover:underline"
             onClick={() => setEditingDescription(true)}
             title={tool.description}
           >

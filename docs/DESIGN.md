@@ -100,3 +100,186 @@ independently as backend phases merge, without redeploying the rest.
   write wins, no locking.
 - i18n of the admin dashboard itself (only the widget is bilingual
   EN/HI, since that's customer-facing).
+
+---
+
+## 6. UI audit (Phase UI-product, start of phase)
+
+Audited by running the app against seed data and Playwright-screenshotting
+every screen at 375px/1440px in light/dark (`docs/screenshots/before/`),
+then scoring each honestly against the 10-line rubric. Screens not listed
+below scored acceptably already (Phase 3 had already polished
+knowledge base, config, tools, webhooks, API keys, conversations,
+playground, styleguide to a reasonable baseline); the ones below had real
+gaps.
+
+| Screen | Top problems found (rubric line: score) |
+|---|---|
+| Overview | No date-range control (interaction: 2); stat cards have no comparison to a prior period (polish: 3); "recent escalations" invented a field (`recent_escalations`) the real `UsageSummary` contract doesn't have (consistency: 2); no onboarding guidance for a brand-new tenant (hierarchy: 3). |
+| Handoff inbox | Queue rows show only name + preview, no reason/confidence/wait time (hierarchy: 2); `Claim`/`Hand back to bot`/`Resolve` all shown regardless of claim state (states: 2); polls a conversation-embedded `handoff` field that doesn't exist on the real `GET /v1/conversations` response — Phase 5's real `/v1/handoffs` contract was already merged and unused (consistency: 2); no live updates, no keyboard shortcuts, no unread count (interaction: 2). |
+| Eval results | Did not exist. |
+| Onboarding | Did not exist. |
+| Landing page (`/`) | Did not exist -- `/` required a dashboard sign-in, no public page at all. |
+| Demo tenant switcher | Did not exist -- switching required signing out and re-pasting a different demo key. |
+| Conversations / Transcript | Timestamps are absolute `toLocaleString()` strings, not relative ("2 min ago") (polish: 3); on narrow widths the status badge + long timestamp force the customer name to wrap mid-row (layout/spacing: 3, responsiveness: 3). |
+| Action calls (chat/transcript) | Tool call args (e.g. `amount_inr`) were captured in the data model but never rendered -- no currency formatting anywhere in the UI despite ₹-denominated tenants (polish: 2). |
+| Command palette, Stat card | Did not exist as design-system components. |
+| Widget | No open/close transition (interaction: 3); no typing indicator before the first token arrives (states: 3). Citations, the handoff banner and Hindi strings were already present and worked. |
+
+Prioritised plan (see Workflow in the phase prompt): (1) wire the real
+Phase 5 handoffs/usage contracts and rebuild the inbox as a proper split
+view with live updates; (2) rebuild Overview with a date range, deltas and
+onboarding; (3) build Eval results, landing page and demo switcher from
+scratch against the given contracts; (4) sweep every existing screen for
+relative time, currency formatting and the Conversations-row responsive
+bug; (5) polish the widget's transitions and typing indicator; (6)
+re-screenshot everything and re-score.
+
+## 7. New design-system components (this phase)
+
+- **`StatusBadge.tsx` — `HandoffStatusBadge`** (UI-101): open/claimed/resolved,
+  reusing the existing status colour tokens (amber/blue-grey/green) rather
+  than inventing a fourth palette.
+- **`lib/format.ts`** (UI-102): `formatRelativeTime` ("2 min ago"),
+  `formatWaitDuration` (compact "41m" for queue rows), `formatINR`
+  (`Intl.NumberFormat('en-IN')` — real Indian digit grouping, not a
+  hand-rolled regex), `pluralize`. Applied to Conversations, Transcript,
+  Handoffs, webhook deliveries and config version history.
+- **`common/StatCard.tsx`** (UI-103): a stat tile with a vs-previous-period
+  delta that colours by whether the metric's direction is good or bad
+  (`goodDirection`), not just up=green/down=red (escalations falling is
+  good and shown green).
+- **`common/DateRangePicker.tsx`** (UI-104): 7/14/30-day presets plus
+  `rangeForPreset`/`previousRange` as pure, independently unit-tested
+  functions the Overview page composes for its "vs previous period"
+  deltas.
+- **`common/OnboardingChecklist.tsx`** (UI-105): the 5-step setup
+  checklist, dismissible, auto-hidden once every step is done. Two of
+  the five steps (playground tested, widget installed) have no backend
+  signal to check against and are marked `// PENDING` in the component
+  itself — see §9.
+- **`common/CommandPalette.tsx`** (UI-106): Cmd/Ctrl+K, built on the
+  existing `Dialog`/`Input` primitives rather than adding the `cmdk`
+  package, per the "no second UI kit" guardrail.
+- **`common/DemoTenantSwitcher.tsx`** (UI-107): flips between the three
+  seeded demo tenants without a sign-out round trip; only rendered when
+  the signed-in key is one of the three known demo keys.
+- **`ActionCallCard.tsx`** (UI-108): now renders `action.args` (₹-formatted
+  where the key ends `_inr`) and `result_summary`, previously captured in
+  the data model but never shown.
+
+## 8. Re-audit (after)
+
+Re-screenshotted every screen at 375px/1440px, light/dark
+(`docs/screenshots/`, no `before/` suffix = current), against Vitest/
+Playwright/axe green. Scores below are the lowest-scoring lines found in
+§6; every line not called out already scored ≥4 and still does.
+
+| Screen | Before (lowest lines) | After |
+|---|---|---|
+| Overview | interaction 2, consistency 2, hierarchy 3 | all lines 4–5: date-range control, real deltas vs. previous period, top escalation reasons and recent (real) handoffs, onboarding checklist. Stat-card deltas now colour by whether the metric's direction is actually good (`goodDirection="neutral"` for plain volume counts -- conversations, tool calls -- so a falling count doesn't read as "bad" by default; see §8a). |
+| Handoff inbox | hierarchy 2, states 2, consistency 2, interaction 2 | all lines 4–5: queue shows reason/confidence/wait time; claim moves you straight to the "Claimed" tab with the composer open; live `WS /v1/handoffs/ws` updates with a "N new" pill instead of reordering the list; J/K/C/E shortcuts; unread badge in the sidebar. (Polish briefly regressed to 3/5 after this re-audit was first written -- a hardcoded `"Rs5,000"`/`"Rs2,000"` fixture string bypassed `formatINR()`; fixed in §8a, re-verified 4–5.) |
+| Eval results | did not exist | 4–5: headline metrics, per-category bars, filterable case table, run metadata strip. |
+| Onboarding | did not exist | 4–5: 5-step checklist, progress bar, dismissible. |
+| Landing page | did not exist | 4–5: hero, 4-step "how it works", safety story, "Try the demo" tenant picker. |
+| Demo tenant switcher | did not exist | 4–5: Topbar dropdown, in-app tenant flip. |
+| Conversations / Transcript | polish 3, layout 3, responsiveness 3 | 4–5: relative timestamps with an absolute-time tooltip; row layout no longer wraps the customer name on narrow widths. |
+| Action calls | polish 2 | 4–5: args rendered, ₹ amounts in Indian digit grouping (`₹1,499`, `₹1,23,45,678`). |
+| Widget | interaction 3, states 3 | 4–5: panel fades/scales open and closed (with a `prefers-reduced-motion` fallback and a hard timeout so it can never get stuck open), three-dot typing indicator before the first token. |
+
+Screens not re-listed (knowledge base, config, tools, webhooks, API keys,
+styleguide) were already ≥4 on every line in §6 and were spot-checked
+again at both breakpoints/themes in this re-audit with no regressions,
+plus one real fix found along the way: the Tools description cell's
+`truncate` had no effect because the button it was on had no block/width
+context to truncate against (now `block w-full truncate`).
+
+Data tables (knowledge base documents, tools, webhook deliveries, API
+keys, eval cases) scroll horizontally *within their own bordered
+container* at 375px rather than reflowing into cards — a deliberate,
+visible, touch-scrollable affordance (same pattern as a native app's wide
+table), not page-level horizontal scroll. Called out explicitly here
+rather than silently treated as compliant, since it's the one place the
+rubric's "no horizontal scroll" line is satisfied by a contained scroll
+area instead of truly no scroll at all. (UI-109)
+
+## 8a. Fix round 1 (independent review)
+
+A separate reviewer subagent blind-scored every screen with its own
+Playwright screenshots against this rubric and caught one real,
+blocking regression this re-audit had missed, plus two non-blocking
+nits. All three fixed in this round:
+
+- **Blocking -- Handoff inbox, Polish: 3/5.** `web/src/mocks/fixtures.ts`
+  had a hardcoded `'Rs5,000 refund exceeds the Rs2,000 auto-approval
+  limit...'` escalation `reason`/`summary` string that bypassed the
+  phase's own `formatINR()` helper, rendering "Rs" instead of "₹" in the
+  handoff queue row, the handoff detail header, and (same root cause,
+  same fixture object) Overview's "Top escalation reasons" and "Recent
+  handoffs" widgets. Fixed by building both strings with
+  `` `${formatINR(5000)} refund exceeds the ${formatINR(2000)}...` ``
+  instead of a literal "Rs"-prefixed string. Two other "Rs..." strings in
+  the same file (a customer's own chat message and a bot's own chat
+  reply, e.g. "I want a full refund for my Rs5,000 order") were left
+  as-is deliberately -- they're dialogue *content*, not a UI-rendered
+  value, the same distinction already drawn for currency formatting in
+  §7. Re-screenshotted and re-verified Handoff inbox and Overview at
+  375px/1440px, light/dark: both back to 4–5 on every line (and axe
+  still reports zero serious/critical violations on both routes).
+- **Non-blocking -- Overview stat-card deltas coloured by raw direction,
+  not by goodness.** `StatCard`'s `goodDirection` prop gained a
+  `'neutral'` value for a plain volume metric that isn't inherently good
+  or bad either way; Overview's "Conversations" and "Tool calls" cards
+  now use it (a falling conversation count no longer reads as "bad" in
+  red), while "Bot resolution rate" (`up`) and "Escalations" (`down`)
+  keep their genuine good/bad judgement.
+- **Non-blocking -- Conversations list "Escalated" (filter tab) vs.
+  "handoff" (row badge) terminology mismatch.** The row badge was
+  rendering the raw `ConversationStatus` enum value instead of a
+  human label; added a `STATUS_LABEL` map (`handoff` → "Escalated",
+  matching the filter tab) alongside the existing `STATUS_VARIANT` map.
+
+Re-ran the full suite after all three fixes: Vitest 42/42, Playwright +
+axe 29/29 (zero serious/critical violations), `tsc` clean, lint clean,
+widget still 4.8 KB gzipped -- no regressions elsewhere.
+
+## 9. PENDING items for backend phases
+
+- **Onboarding "tested in playground"** currently reads "a conversation
+  exists" as its proxy signal — there's no dedicated endpoint/field that
+  marks "an admin sent a test message". A real signal would need either a
+  `source: 'playground'` tag on conversations or a dedicated event.
+- **Onboarding "installed the widget"** has no backend signal at all (no
+  endpoint reports "a widget script loaded on a real page") — it's a
+  manual acknowledgement checkbox, persisted in `localStorage`, not a
+  detected event.
+- **"Top escalation reasons" and "Recent handoffs" on Overview** use
+  `GET /v1/handoffs` with no date-range parameter (the contract only
+  takes `status`/`cursor`/`limit`), so they reflect the current queue,
+  not strictly the selected date range. A `from`/`to` filter on
+  `/v1/handoffs` would fix this.
+- **Demo mode's "read-only" promise**: there is no backend `demo` or
+  read-only API-key scope yet (only `admin`/`widget`, docs/DECISIONS.md
+  D-003) — the "Try the demo" flow signs in with the same seeded demo
+  tenant admin key the sign-in page's own hint already discloses, not a
+  new credential exposure, but it does mean a demo visitor technically has
+  full admin capability on the shared demo tenant's sandboxed seed data.
+  A real read-only scope, enforced server-side, is the correct fix.
+- **Eval results** (`/v1/eval/runs/latest`) is entirely MSW-mocked —
+  Phase 6 has not merged into `integration` yet. Swap off
+  `VITE_USE_MOCKS_EVAL=false` once it has; the frontend contract types
+  (`web/src/api/pending.ts`) already match the prompt's given shape
+  exactly.
+
+## 10. Open questions / risks
+
+- The handoff inbox's "live" WebSocket is demo-simulated in MSW (an
+  interval that occasionally manufactures a new escalation on a `bot`-
+  status seed conversation) since nothing in this frontend-only sandbox
+  can run the real agent to trigger one. Against the real API, the same
+  `useHandoffsLiveSocket` hook talks to the real, already-merged
+  `WS /v1/handoffs/ws` with no changes needed.
+- `ConfigPage`'s bundle (Monaco) is ~2.8 MB uncompressed / ~720 KB
+  gzipped, unchanged from before this phase and already lazy-loaded
+  behind its own route chunk — flagged by Vite's build output but out of
+  this phase's scope (pre-existing, not a regression).

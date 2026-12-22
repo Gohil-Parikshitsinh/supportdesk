@@ -74,17 +74,28 @@ test.describe('SupportDesk smoke flow', () => {
     })
   })
 
-  test('claim and resolve a handoff from the inbox', async ({ page }) => {
+  test('claim, reply to, and resolve a handoff from the inbox', async ({ page }) => {
     await signIn(page)
     await page.goto('/handoffs')
 
+    // The queue defaults to "Waiting"; pick the first row's customer so
+    // the assertions below are unambiguous regardless of how many open
+    // handoffs the fixture seeds.
+    const customer = await page.locator('button p.font-medium').first().innerText()
+
     await expect(page.getByRole('button', { name: /^claim$/i })).toBeVisible()
     await page.getByRole('button', { name: /^claim$/i }).click()
-    await expect(page.getByText(/claimed by you/i)).toBeVisible()
+    await expect(page.getByRole('button', { name: /^resolve$/i })).toBeVisible()
+
+    await page.getByLabel('Reply to the customer').fill('Thanks for your patience, this is sorted now.')
+    await page.getByRole('button', { name: /^send$/i }).click()
+    await expect(page.getByText('Thanks for your patience, this is sorted now.')).toBeVisible()
 
     await page.getByRole('button', { name: /^resolve$/i }).click()
-    // Resolving removes it from the escalated queue.
-    await expect(page.getByRole('button', { name: /^claim$/i })).toHaveCount(0, { timeout: 10_000 })
+    // Resolving moves it out of "Waiting" into "Resolved".
+    await expect(page.getByText(customer)).toHaveCount(0, { timeout: 10_000 })
+    await page.getByRole('button', { name: 'Resolved' }).click()
+    await expect(page.getByText(customer)).toBeVisible()
   })
 
   for (const { label, width, height } of [
@@ -125,6 +136,83 @@ test.describe('SupportDesk smoke flow', () => {
       await expect(timeline.getByText('Validate')).toBeVisible()
     })
   }
+})
+
+test.describe('Landing page and demo mode', () => {
+  test('visiting signed out shows the landing page, not the dashboard', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: /answers your customers trust/i })).toBeVisible()
+    await expect(page.getByRole('button', { name: /try the demo/i }).first()).toBeVisible()
+  })
+
+  test('"Try the demo" signs in to a demo tenant and reaches Overview', async ({ page }) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /try the demo/i }).first().click()
+    await page.getByRole('button', { name: 'CareFirst Clinic' }).click()
+    await expect(page).toHaveURL('/overview')
+    await expect(page.getByText('CareFirst Clinic', { exact: true })).toBeVisible()
+  })
+
+  test('the demo tenant switcher flips tenants without signing out', async ({ page }) => {
+    await signIn(page)
+    await page.getByRole('button', { name: /demo: kapda co\./i }).click()
+    await page.getByRole('menuitem', { name: /quicklend/i }).click()
+    await expect(page).toHaveURL('/overview')
+    await expect(page.getByText('QuickLend', { exact: true })).toBeVisible()
+  })
+})
+
+test.describe('Overview dashboard', () => {
+  test('date range preset changes the data shown', async ({ page }) => {
+    await signIn(page)
+    await page.goto('/overview')
+    const conversationsValue = page.getByText('Conversations').locator('..').locator('p.text-2xl')
+    await expect(conversationsValue).toBeVisible()
+    const before = await conversationsValue.innerText()
+
+    await page.getByRole('button', { name: '30 days' }).click()
+    await expect(page.getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'true')
+    await expect
+      .poll(async () => conversationsValue.innerText())
+      .not.toBe(before)
+  })
+
+  test('the onboarding checklist can be dismissed', async ({ page }) => {
+    await signIn(page)
+    await page.goto('/overview')
+    await expect(page.getByText('Get set up')).toBeVisible()
+    await page.getByRole('button', { name: /hide setup checklist/i }).click()
+    await expect(page.getByText('Get set up')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByText('Get set up')).toHaveCount(0)
+  })
+})
+
+test.describe('Eval results', () => {
+  test('filters cases by category and outcome', async ({ page }) => {
+    await signIn(page)
+    await page.goto('/eval')
+    await expect(page.getByText('Groundedness')).toBeVisible()
+
+    await page.getByRole('button', { name: 'Failed' }).click()
+    const rows = page.locator('table tbody tr')
+    await expect(rows.first()).toBeVisible()
+    const count = await rows.count()
+    for (let i = 0; i < count; i++) {
+      await expect(rows.nth(i).getByText('Failed')).toBeVisible()
+    }
+  })
+})
+
+test.describe('Command palette', () => {
+  test('Cmd/Ctrl+K opens it and navigates to the selected screen', async ({ page }) => {
+    await signIn(page)
+    await page.keyboard.press('ControlOrMeta+k')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await page.getByPlaceholder('Jump to...').fill('eval')
+    await page.getByRole('option', { name: /eval results/i }).click()
+    await expect(page).toHaveURL('/eval')
+  })
 })
 
 test.describe('Embeddable widget', () => {

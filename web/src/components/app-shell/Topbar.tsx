@@ -1,14 +1,16 @@
-import { LogOutIcon, MenuIcon, MoonIcon, PaletteIcon, SunIcon } from 'lucide-react'
+import { LogOutIcon, MenuIcon, MoonIcon, PaletteIcon, SearchIcon, SunIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DemoTenantSwitcher } from '@/components/common/DemoTenantSwitcher'
+import { openCommandPalette } from '@/components/common/CommandPalette'
 import { useAuth } from '@/hooks/useAuth'
 import { useMe } from '@/hooks/useMe'
 import { useTheme } from '@/hooks/useTheme'
 
 export function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
-  const { signOut } = useAuth()
+  const { apiKey, signOut } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const me = useMe()
 
@@ -41,6 +43,26 @@ export function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={openCommandPalette}
+          className="text-muted-foreground hidden gap-2 md:inline-flex"
+        >
+          <SearchIcon className="size-3.5" aria-hidden="true" />
+          Jump to...
+          <kbd className="bg-muted ml-1 rounded border px-1 text-[10px]">&#8984;K</kbd>
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={openCommandPalette}
+          aria-label="Jump to a screen"
+          className="md:hidden"
+        >
+          <SearchIcon />
+        </Button>
+        {apiKey && <DemoTenantSwitcher apiKey={apiKey} />}
         <Button variant="ghost" size="icon" asChild aria-label="Styleguide" className="hidden sm:inline-flex">
           <Link to="/styleguide">
             <PaletteIcon />

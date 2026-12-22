@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { DocumentStatusBadge, VerdictBadge } from '@/components/common/StatusBadge'
+import { DocumentStatusBadge, HandoffStatusBadge, VerdictBadge } from '@/components/common/StatusBadge'
 
 describe('DocumentStatusBadge', () => {
   it.each([
@@ -12,6 +12,17 @@ describe('DocumentStatusBadge', () => {
   ] as const)('renders the %s status', (status, label) => {
     render(<DocumentStatusBadge status={status} />)
     expect(screen.getByTestId('document-status-badge')).toHaveTextContent(label)
+  })
+})
+
+describe('HandoffStatusBadge', () => {
+  it.each([
+    ['open', 'Waiting'],
+    ['claimed', 'Claimed'],
+    ['resolved', 'Resolved'],
+  ] as const)('renders the %s status as "%s"', (status, label) => {
+    render(<HandoffStatusBadge status={status} />)
+    expect(screen.getByTestId('handoff-status-badge')).toHaveTextContent(label)
   })
 })
 

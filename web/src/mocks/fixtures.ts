@@ -11,12 +11,15 @@ import type {
   ConfigVersion,
   ConversationStatus,
   DocumentSummary,
-  Handoff,
+  HandoffItem,
+  HandoffStatus,
+  HandoffWSEvent,
   MessageRole,
   ToolSummary,
   WebhookDelivery,
   WebhookEndpoint,
 } from '@/api/pending'
+import { formatINR } from '@/lib/format'
 
 /** Internal mock-only shape (not a wire type): a mutable superset the
  * handlers project down to the real `ConversationSummary`/
@@ -34,6 +37,20 @@ export interface FixtureMessage {
   steps: AgentEvent[]
 }
 
+/** Mutable mock-only mirror of `HandoffItem` minus `conversation_id` (the
+ * owning `FixtureConversation.id` already is that). */
+export interface FixtureHandoff {
+  id: string
+  reason: string
+  confidence: number | null
+  summary: string | null
+  status: HandoffStatus
+  assigned_to: string | null
+  created_at: string
+  claimed_at: string | null
+  resolved_at: string | null
+}
+
 export interface FixtureConversation {
   id: string
   customer_label: string
@@ -44,7 +61,7 @@ export interface FixtureConversation {
   last_message_at: string | null
   created_at: string
   updated_at: string
-  handoff: Handoff | null
+  handoff: FixtureHandoff | null
   messages: FixtureMessage[]
 }
 
@@ -493,10 +510,14 @@ function seedConversations(slug: TenantSlug): FixtureConversation[] {
         updated_at: new Date(Date.now() - 12 * 60_000).toISOString(),
         handoff: {
           id: mockId('handoff'),
-          reason: 'Rs5,000 refund exceeds the Rs2,000 auto-approval limit (actions.create_refund.max_amount_inr).',
+          reason: `${formatINR(5000)} refund exceeds the ${formatINR(2000)} auto-approval limit (actions.create_refund.max_amount_inr).`,
           confidence: 0.38,
-          claimed_by: null,
+          summary: `Customer wants a ${formatINR(5000)} refund for an order that never shipped; above the auto-approval limit.`,
+          status: 'open',
+          assigned_to: null,
           created_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+          claimed_at: null,
+          resolved_at: null,
         },
         messages: [
           {
@@ -540,6 +561,140 @@ function seedConversations(slug: TenantSlug): FixtureConversation[] {
           },
         ],
       },
+      {
+        id: mockId('conv'),
+        customer_label: 'Meera K.',
+        customer_ref: '+91-98765-00004',
+        status: 'handoff',
+        channel: 'widget',
+        last_message_preview: 'The size chart on the site is wrong, I got sent the wrong size twice now.',
+        last_message_at: new Date(Date.now() - 41 * 60_000).toISOString(),
+        created_at: new Date(Date.now() - 48 * 60_000).toISOString(),
+        updated_at: new Date(Date.now() - 41 * 60_000).toISOString(),
+        handoff: {
+          id: mockId('handoff'),
+          reason: 'Negative sentiment detected after a repeat complaint.',
+          confidence: 0.22,
+          summary: 'Repeat sizing complaint; customer has been sent the wrong size twice.',
+          status: 'open',
+          assigned_to: null,
+          created_at: new Date(Date.now() - 41 * 60_000).toISOString(),
+          claimed_at: null,
+          resolved_at: null,
+        },
+        messages: [
+          {
+            id: mockId('msg'),
+            role: 'user',
+            content: 'The size chart on the site is wrong, I got sent the wrong size twice now.',
+            citations: [],
+            actions: [],
+            steps: [],
+            created_at: new Date(Date.now() - 48 * 60_000).toISOString(),
+          },
+          {
+            id: mockId('msg'),
+            role: 'assistant',
+            content: "I'm really sorry for the trouble -- let me get a teammate to sort out a replacement and look into the chart.",
+            citations: [],
+            actions: [],
+            steps: stepsFor({ retrieve: { n_results: 1 } }),
+            created_at: new Date(Date.now() - 41 * 60_000).toISOString(),
+          },
+        ],
+      },
+      {
+        id: mockId('conv'),
+        customer_label: 'Rahul D.',
+        customer_ref: '+91-98765-00005',
+        status: 'closed',
+        channel: 'widget',
+        last_message_preview: 'Thanks for sorting that out.',
+        last_message_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        created_at: new Date(Date.now() - 3.3 * 3_600_000).toISOString(),
+        updated_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        handoff: {
+          id: mockId('handoff'),
+          reason: 'Customer asked to speak to a human directly.',
+          confidence: 0.55,
+          summary: 'Wanted to confirm a bulk order discount before placing an order.',
+          status: 'resolved',
+          assigned_to: 'agent_sam',
+          created_at: new Date(Date.now() - 3.3 * 3_600_000).toISOString(),
+          claimed_at: new Date(Date.now() - 3.2 * 3_600_000).toISOString(),
+          resolved_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        },
+        messages: [
+          {
+            id: mockId('msg'),
+            role: 'user',
+            content: 'Can I get a bulk discount for 20 of the same shirt?',
+            citations: [],
+            actions: [],
+            steps: [],
+            created_at: new Date(Date.now() - 3.3 * 3_600_000).toISOString(),
+          },
+          {
+            id: mockId('msg'),
+            role: 'human_agent',
+            content: 'Yes -- for 20+ units of one item we can do 15% off, I just applied code BULK15 to your cart.',
+            citations: [],
+            actions: [],
+            steps: [],
+            created_at: new Date(Date.now() - 3.1 * 3_600_000).toISOString(),
+          },
+          {
+            id: mockId('msg'),
+            role: 'user',
+            content: 'Thanks for sorting that out.',
+            citations: [],
+            actions: [],
+            steps: [],
+            created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+          },
+        ],
+      },
+      {
+        id: mockId('conv'),
+        customer_label: 'Ishaan V.',
+        customer_ref: '+91-98765-00006',
+        status: 'bot',
+        channel: 'widget',
+        last_message_preview: 'When will my order KC-6002 arrive?',
+        last_message_at: new Date(Date.now() - 90_000).toISOString(),
+        created_at: new Date(Date.now() - 95_000).toISOString(),
+        updated_at: new Date(Date.now() - 90_000).toISOString(),
+        handoff: null,
+        messages: [
+          {
+            id: mockId('msg'),
+            role: 'user',
+            content: 'When will my order KC-6002 arrive?',
+            citations: [],
+            actions: [],
+            steps: [],
+            created_at: new Date(Date.now() - 95_000).toISOString(),
+          },
+          {
+            id: mockId('msg'),
+            role: 'assistant',
+            content: 'Order KC-6002 shipped yesterday and is on track to arrive in 2-3 business days.',
+            citations: [],
+            actions: [
+              {
+                tool_name: 'check_order_status',
+                args: { order_id: 'KC-6002' },
+                verdict: 'allow',
+                reason: "'check_order_status' is permitted and all checks passed",
+                result_summary: 'HTTP 200: in_transit',
+                executed: true,
+              },
+            ],
+            steps: stepsFor({ tool: { tool: 'check_order_status' } }),
+            created_at: new Date(Date.now() - 90_000).toISOString(),
+          },
+        ],
+      },
     ]
   }
 
@@ -559,8 +714,12 @@ function seedConversations(slug: TenantSlug): FixtureConversation[] {
           id: mockId('handoff'),
           reason: 'Escalation topic matched: medication_question.',
           confidence: 0.12,
-          claimed_by: 'agent_rina',
+          summary: 'Customer is asking whether a medication is safe with their blood pressure prescription.',
+          status: 'claimed',
+          assigned_to: 'agent_rina',
           created_at: new Date(Date.now() - 45 * 60_000).toISOString(),
+          claimed_at: new Date(Date.now() - 40 * 60_000).toISOString(),
+          resolved_at: null,
         },
         messages: [
           {
@@ -624,8 +783,12 @@ function seedConversations(slug: TenantSlug): FixtureConversation[] {
         id: mockId('handoff'),
         reason: 'Escalation topic matched: fraud_report.',
         confidence: 0.05,
-        claimed_by: null,
+        summary: 'Customer believes they were charged fraudulently and is threatening legal action.',
+        status: 'open',
+        assigned_to: null,
         created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+        claimed_at: null,
+        resolved_at: null,
       },
       messages: [
         {
@@ -760,4 +923,156 @@ export function getTenantState(slug: TenantSlug): TenantMockState {
 
 export function resetAllMockState(): void {
   stateBySlug.clear()
+}
+
+// ---------------------------------------------------------------------------
+// Handoffs -- projects `FixtureConversation.handoff` to the real
+// `HandoffItem` wire shape, mutates it for claim/reply/resolve, and fans
+// out the same events the real `app/handoff/service.py` publishes so the
+// mocked `WS /v1/handoffs/ws` handler (`src/mocks/handlers/handoffs.ts`)
+// can relay them to connected clients in real time.
+// ---------------------------------------------------------------------------
+
+function toHandoffItem(c: FixtureConversation): HandoffItem | null {
+  if (!c.handoff) return null
+  const h = c.handoff
+  return {
+    id: h.id,
+    conversation_id: c.id,
+    reason: h.reason,
+    confidence: h.confidence,
+    summary: h.summary,
+    status: h.status,
+    assigned_to: h.assigned_to,
+    created_at: h.created_at,
+    claimed_at: h.claimed_at,
+    resolved_at: h.resolved_at,
+    customer_ref: c.customer_ref,
+    last_message_preview: c.last_message_preview,
+  }
+}
+
+export function listHandoffs(slug: TenantSlug, status?: HandoffStatus): HandoffItem[] {
+  const state = getTenantState(slug)
+  return state.conversations
+    .map(toHandoffItem)
+    .filter((h): h is HandoffItem => h !== null && (!status || h.status === status))
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+}
+
+export class HandoffNotFoundError extends Error {}
+export class HandoffConflictError extends Error {}
+
+function findConversationByHandoffId(slug: TenantSlug, handoffId: string): FixtureConversation {
+  const state = getTenantState(slug)
+  const conversation = state.conversations.find((c) => c.handoff?.id === handoffId)
+  if (!conversation?.handoff) throw new HandoffNotFoundError(`Handoff ${handoffId} not found`)
+  return conversation
+}
+
+export function claimHandoff(slug: TenantSlug, handoffId: string, agentName: string): HandoffItem {
+  const conversation = findConversationByHandoffId(slug, handoffId)
+  const handoff = conversation.handoff!
+  if (handoff.status !== 'open') {
+    throw new HandoffConflictError(
+      handoff.assigned_to ? `Already claimed by ${handoff.assigned_to}` : 'Handoff is not open',
+    )
+  }
+  handoff.status = 'claimed'
+  handoff.assigned_to = agentName
+  handoff.claimed_at = new Date().toISOString()
+  const item = toHandoffItem(conversation)!
+  publishHandoffEvent(slug, { type: 'handoff.updated', handoff: item })
+  return item
+}
+
+export function replyToHandoff(
+  slug: TenantSlug,
+  handoffId: string,
+  content: string,
+): { message: FixtureMessage; conversationId: string } {
+  const conversation = findConversationByHandoffId(slug, handoffId)
+  const handoff = conversation.handoff!
+  if (handoff.status !== 'claimed') {
+    throw new HandoffConflictError('Handoff is not currently claimed -- claim it first.')
+  }
+  const message: FixtureMessage = {
+    id: mockId('msg'),
+    role: 'human_agent',
+    content,
+    citations: [],
+    actions: [],
+    steps: [],
+    created_at: new Date().toISOString(),
+  }
+  conversation.messages.push(message)
+  conversation.last_message_preview = content
+  conversation.last_message_at = message.created_at
+  conversation.updated_at = message.created_at
+  publishHandoffEvent(slug, {
+    type: 'conversation.message',
+    conversation_id: conversation.id,
+    message,
+  })
+  return { message, conversationId: conversation.id }
+}
+
+export function resolveHandoff(slug: TenantSlug, handoffId: string, handBackToBot: boolean): HandoffItem {
+  const conversation = findConversationByHandoffId(slug, handoffId)
+  const handoff = conversation.handoff!
+  if (handoff.status === 'resolved') {
+    throw new HandoffConflictError('Handoff is already resolved')
+  }
+  handoff.status = 'resolved'
+  handoff.resolved_at = new Date().toISOString()
+  conversation.status = handBackToBot ? 'bot' : 'closed'
+  const item = toHandoffItem(conversation)!
+  publishHandoffEvent(slug, { type: 'handoff.updated', handoff: item })
+  return item
+}
+
+type HandoffListener = (event: HandoffWSEvent) => void
+const handoffListeners = new Map<TenantSlug, Set<HandoffListener>>()
+
+export function subscribeHandoffEvents(slug: TenantSlug, listener: HandoffListener): () => void {
+  let set = handoffListeners.get(slug)
+  if (!set) {
+    set = new Set()
+    handoffListeners.set(slug, set)
+  }
+  set.add(listener)
+  return () => set?.delete(listener)
+}
+
+export function publishHandoffEvent(slug: TenantSlug, event: HandoffWSEvent): void {
+  for (const listener of handoffListeners.get(slug) ?? []) listener(event)
+}
+
+/** Demo-only: simulates a brand new customer escalation arriving on its
+ * own, the way a real conversation would trigger `handoff.created` --
+ * used by the `ws` mock handler so the inbox has something to react to
+ * without the user doing anything, matching the "live queue" rubric
+ * requirement even though nothing in this frontend-only sandbox can run
+ * the real agent. Never called outside MSW. */
+export function simulateIncomingHandoff(slug: TenantSlug): HandoffItem | null {
+  const state = getTenantState(slug)
+  const target = state.conversations.find((c) => c.status === 'bot' && !c.handoff)
+  if (!target) return null
+  const now = new Date().toISOString()
+  target.status = 'handoff'
+  target.handoff = {
+    id: mockId('handoff'),
+    reason: 'Escalation topic matched: negative_sentiment.',
+    confidence: 0.3 + Math.random() * 0.3,
+    summary: 'A new conversation needs a human -- the bot was not confident enough to continue alone.',
+    status: 'open',
+    assigned_to: null,
+    created_at: now,
+    claimed_at: null,
+    resolved_at: null,
+  }
+  target.updated_at = now
+  const item = toHandoffItem(target)!
+  publishHandoffEvent(slug, { type: 'handoff.created', handoff: item })
+  return item
 }
