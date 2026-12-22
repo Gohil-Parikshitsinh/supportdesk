@@ -59,11 +59,11 @@ COPY infra/ infra/
 RUN chown -R appuser:appuser /app/api /app/infra /app/.venv
 WORKDIR /app/api
 EXPOSE 8000
-USER appuser
+USER 10001
 ENTRYPOINT ["/app/api/docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
 
 ARG GIT_SHA=unknown
 ARG VERSION=dev
@@ -83,10 +83,10 @@ ENV HTTPS_PROXY=
 
 RUN chown -R appuser:appuser /app/worker /app/.venv
 WORKDIR /app/worker
-USER appuser
+USER 10001
 CMD ["celery", "-A", "worker.celery_app", "worker", "--loglevel=info"]
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD celery -A worker.celery_app inspect ping -d celery@$HOSTNAME --timeout 5 | grep -q OK || exit 1
+    CMD ["sh", "-c", "celery -A worker.celery_app inspect ping -d celery@$HOSTNAME --timeout 5 | grep -q OK"]
 
 ARG GIT_SHA=unknown
 ARG VERSION=dev

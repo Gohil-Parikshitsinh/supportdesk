@@ -38,10 +38,10 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 # `-g 'pid ...'` is a "duplicate directive" startup error, not a merge).
 RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/conf.d /var/cache/nginx /var/log/nginx \
     && touch /var/run/nginx.pid && chown nginx:nginx /var/run/nginx.pid
-USER nginx
+USER 101
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-    CMD wget -q -O- http://localhost:8080/widget.js || exit 1
+    CMD ["wget", "-q", "-O-", "http://localhost:8080/widget.js"]
 
 ARG GIT_SHA=unknown
 ARG VERSION=dev
