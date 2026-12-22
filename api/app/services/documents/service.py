@@ -96,6 +96,11 @@ async def create_document(
     )
     document.storage_path = storage_path
     await session.flush()
+    # `updated_at` is onupdate=func.now() (a server-side function, not a
+    # literal the client knows) -- after the UPDATE above it's expired;
+    # refresh so the caller's model_validate() never tries to lazy-load
+    # it outside of an awaited context (MissingGreenlet).
+    await session.refresh(document)
 
     await _write_audit_log(
         session,
