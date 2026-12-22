@@ -28,7 +28,7 @@ const NAV_ITEMS = [
 
 export function Sidebar() {
   return (
-    <nav aria-label="Primary" className="flex h-full w-60 shrink-0 flex-col gap-1 border-r p-3">
+    <nav aria-label="Primary" className="bg-background flex h-full w-60 shrink-0 flex-col gap-1 border-r p-3">
       <div className="flex items-center gap-2 px-2 py-3">
         <GaugeIcon className="text-primary size-5" aria-hidden="true" />
         <span className="font-semibold tracking-tight">SupportDesk</span>
