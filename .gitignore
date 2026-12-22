@@ -25,3 +25,6 @@ pnpm-debug.log*
 # Build
 *.log
 build-proxy-ca.crt
+
+# Phase 7: deploy.sh's local state (which tag is currently live)
+deploy/.last-deployed-tag

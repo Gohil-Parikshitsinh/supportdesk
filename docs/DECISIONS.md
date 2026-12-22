@@ -1379,3 +1379,56 @@ for any domain, with no rebuild needed per deploy.
 a Railway/Render deploy, or local mode, instead of baking in
 `localhost` (wrong in production) or a specific domain (wrong for
 anyone else's domain) at release-build time.
+
+## P7-009: `restore.sh` creates the `vector` extension explicitly, before `pg_restore`
+
+**Context**: found by actually running a full backup -> restore round
+trip against the real `docker-compose.prod.yml` stack into a scratch
+database (this PR's own "Validate locally" step, not a hypothetical).
+`pg_restore` failed outright: `permission denied to create extension
+"vector"`, cascading into every `chunks`-table object ("relation
+`chunks` does not exist" for every index/constraint/grant that follows
+it in the dump).
+
+**Decision**: root cause was `pg_restore --role=supportdesk_owner`,
+which runs *every* restored statement as that less-privileged role, not
+just object ownership as the flag name suggests -- including the dump's
+own `CREATE EXTENSION vector` statement, which only a superuser can run.
+Fixed by running `CREATE EXTENSION IF NOT EXISTS vector;` explicitly, as
+the superuser, right after `createdb` and before `pg_restore`, and
+dropping `--role=` entirely (kept `--no-owner`, which is sufficient and
+doesn't have this side effect).
+
+**Reason**: "if a test fails, fix the cause" applies just as much to a
+manual validation script as to an automated test -- this would have
+silently produced a useless, data-free "restored" database on a real
+incident.
+
+## Open risk (not fixed, outside this phase's file area): Postgres role passwords are hardcoded in `infra/postgres/init.sql`
+
+**Context**: found while setting real, unique `POSTGRES_OWNER_PASSWORD`/
+`POSTGRES_APP_PASSWORD` values in a test `.env.prod` for local-mode
+validation -- `migrate`/`api`/`worker` all failed with "password
+authentication failed", because `infra/postgres/init.sql` (Phase 0,
+outside this phase's file area) creates `supportdesk_owner`/
+`supportdesk_app` with the literal, hardcoded passwords `'supportdesk_owner'`/
+`'supportdesk_app'`, never reading `POSTGRES_OWNER_PASSWORD`/
+`POSTGRES_APP_PASSWORD` from the environment at all -- despite
+`.env.prod.example`/`docker-compose.prod.yml` both appearing to make
+them configurable (they only change the connection string the app
+*uses*, not the actual role password Postgres enforces).
+
+**Not fixed here**: `infra/postgres/init.sql` is Phase 0's file. This
+phase's own local-mode validation works around it by setting
+`POSTGRES_OWNER_PASSWORD=supportdesk_owner`/`POSTGRES_APP_PASSWORD=supportdesk_app`
+in `.env.prod` to match the hardcoded values -- **a real deploy must do
+the same** (those two specific values aren't actually changeable without
+editing `init.sql`), which is a real gap for a production deployment,
+since the password is then a public constant visible in this repo's own
+source. Flagged in this PR's "Open questions / risks" for Phase 0's
+owners; `.env.prod.example`'s comments for these two variables should
+be read with this caveat until it's fixed upstream.
+
+**Reason**: per the prompt's own guardrail ("if the app needs a change
+to deploy, describe it in the PR for the owning phase"), not a file this
+phase may edit.

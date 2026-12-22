@@ -52,7 +52,7 @@ COPY worker/ worker/
 # torch/sentence-transformers never enter this venv.
 FROM base AS api
 
-RUN uv sync --frozen --package supportdesk-api --no-dev
+RUN uv sync --frozen --package supportdesk-api --no-dev --no-cache
 ENV HTTPS_PROXY=
 
 COPY infra/ infra/
@@ -78,7 +78,25 @@ LABEL org.opencontainers.image.title="supportdesk-api" \
 # worker declares -- this is the one image meant to carry them.
 FROM base AS worker
 
-RUN uv sync --frozen --package supportdesk-worker --no-dev
+# The default (non "+cpu") PyPI `torch` wheel bundles full CUDA/NCCL
+# support -- several GB of nvidia-*-cu12 packages -- entirely unused on
+# this single-VPS, CPU-only deployment (no GPU, no CUDA_VISIBLE_DEVICES
+# anywhere in this codebase; sentence-transformers here only ever runs
+# CPU inference). Tried and reverted: deleting `nvidia/*`/the CUDA-named
+# .so files post-install (`find ... -delete`) actually breaks the image
+# outright -- this torch build's `_load_global_deps()` unconditionally
+# `dlopen`s `libcudart.so`/`libcublasLt.so` at import time, CPU-only
+# usage or not, so `import torch` itself fails without them (confirmed
+# by actually running the stripped image). Switching to the real fix,
+# the CPU-only wheel variant, needs a different package index and would
+# change worker/uv.lock's resolved hashes -- outside this phase's file
+# area (worker/pyproject.toml, see docs/DECISIONS.md P7-001) -- flagged
+# in this PR's "Open questions / risks" instead. `--no-cache` is kept:
+# unlike the deletion above, it's a real, safe size reduction -- uv's
+# own download cache (`/root/.cache/uv`) is a second full copy of every
+# wheel that would otherwise bloat this same layer regardless of what
+# the installed venv itself looks like.
+RUN uv sync --frozen --package supportdesk-worker --no-dev --no-cache
 ENV HTTPS_PROXY=
 
 RUN chown -R appuser:appuser /app/worker /app/.venv
