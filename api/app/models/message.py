@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from sqlalchemy import Boolean, ForeignKeyConstraint, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -24,5 +25,5 @@ class Message(TenantOwnedMixin, Base):
     )
     role: Mapped[str] = mapped_column(nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    citations: Mapped[dict | None] = mapped_column(JSONB)
+    citations: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     masked: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")

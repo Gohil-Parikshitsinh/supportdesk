@@ -1,3 +1,5 @@
+from typing import Any
+
 from sqlalchemy import Boolean, ForeignKeyConstraint, Index, Integer, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -19,6 +21,6 @@ class TenantConfig(TenantOwnedMixin, Base):
 
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     yaml_text: Mapped[str] = mapped_column(Text, nullable=False)
-    parsed: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    parsed: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     created_by: Mapped[str | None] = mapped_column(Text)

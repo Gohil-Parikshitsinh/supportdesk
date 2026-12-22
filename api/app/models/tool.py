@@ -1,3 +1,5 @@
+from typing import Any
+
 from sqlalchemy import Boolean, ForeignKeyConstraint, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -15,7 +17,9 @@ class Tool(TenantOwnedMixin, Base):
     description: Mapped[str | None] = mapped_column(Text)
     method: Mapped[str] = mapped_column(nullable=False)
     path: Mapped[str] = mapped_column(nullable=False)
-    input_schema: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    input_schema: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}"
+    )
     base_url: Mapped[str] = mapped_column(nullable=False)
     secret_ref: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")

@@ -54,6 +54,15 @@ nothing to bypass. This is simpler than a `SECURITY DEFINER` function
 its tenant yet) and keeps the admin-tenants endpoint's privileges
 identical to any other app-role request.
 
+**Addendum**: every other endpoint (including `POST /v1/api-keys` itself)
+requires an existing admin-scope API key, so a brand-new tenant would
+otherwise have no way to ever authenticate. `POST /v1/admin/tenants`
+therefore also mints the tenant's first admin API key in the same
+transaction (via the same `set_tenant_context` call above) and returns it
+once in the response body, exactly like `POST /v1/api-keys` does for
+every key after it. `make seed` relies on this to print one admin key per
+demo tenant.
+
 ## D-003: API key format and hashing
 
 **Context**: Two key classes are needed: full-access admin/server keys and
@@ -93,3 +102,41 @@ Docker Hub references.
 (recommended by Google specifically for Docker Hub rate-limit avoidance)
 and resolved successfully in this environment without any proxy or
 network-policy changes.
+
+## D-005: `nullif(current_setting(...), '')` in every RLS policy
+
+**Context**: Testing the "raw SQL as the app role with no `app.tenant_id`
+set returns zero rows" requirement (not an error) surfaced a real
+PostgreSQL behavior, reproduced directly in `psql`, independent of
+SQLAlchemy/asyncpg: a custom GUC like `app.tenant_id`, once set at least
+once on a connection via `SET LOCAL` (or `set_config(..., true)`) and that
+transaction commits, is left at `''` (empty string) for
+`current_setting(name, true)`, not `NULL`, for any later transaction on
+that same connection that never sets it again:
+
+```sql
+BEGIN; SELECT set_config('app.tenant_id', '<uuid>', true); COMMIT;
+SELECT current_setting('app.tenant_id', true);  -- '' , not NULL
+```
+
+Casting `''::uuid` raises `invalid input syntax for type uuid`, not a
+silent `NULL`. Because connections are pooled and reused across requests
+(SQLAlchemy's connection pool, and in production likely PgBouncer too),
+this means: the *first* request on a fresh connection sees true `NULL`
+(zero rows, correct), but the *next* request that reuses that same
+connection and, for whatever reason, runs a tenant-table query before
+auth sets context again (the auth lookup itself doesn't query tenant
+tables, so this is mostly a concern for tooling/tests/future code paths)
+would get a hard error instead of the fail-closed zero rows.
+
+**Decision**: Every `tenant_isolation` policy compares against
+`nullif(current_setting('app.tenant_id', true), '')::uuid` instead of
+`current_setting('app.tenant_id', true)::uuid` directly. `nullif` turns
+the empty string into a real `NULL` before the cast, so the expression is
+always either a valid `uuid` or `NULL` -- never an error -- regardless of
+what a pooled connection's custom GUC history looks like.
+
+**Reason**: Keeps the "no tenant context -> zero rows" guarantee true
+unconditionally, instead of only on a connection's very first use, which
+would be fragile and essentially impossible to rely on once connection
+pooling is in play.

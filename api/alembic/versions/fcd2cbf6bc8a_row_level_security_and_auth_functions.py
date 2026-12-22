@@ -42,11 +42,22 @@ def upgrade() -> None:
         # FORCE makes the policy apply to the table owner too, not just
         # other roles -- see docs/ARCHITECTURE.md "Tenant isolation model".
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+        # nullif(..., '') matters: once a custom GUC has been set via SET
+        # LOCAL / set_config(..., true) at least once on a connection, a
+        # later transaction on that same (pooled) connection that never
+        # sets it again sees '' from current_setting(..., true), not NULL
+        # -- a real Postgres quirk, not a SQLAlchemy artifact (reproduced
+        # directly in psql; see docs/DECISIONS.md D-005). Casting ''
+        # straight to ::uuid raises an error instead of filtering to zero
+        # rows, which would break the fail-closed guarantee for any
+        # request that reuses a connection a previous tenant's request
+        # used. nullif converts '' to a real NULL first, so the cast is
+        # always either a valid uuid or NULL, never an error.
         op.execute(
             f"""
             CREATE POLICY tenant_isolation ON {table}
-            USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
-            WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid)
+            USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
             """
         )
 
