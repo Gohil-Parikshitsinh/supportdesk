@@ -17,6 +17,7 @@ pnpm-debug.log*
 # Env
 .env
 .env.local
+.env.prod
 
 # OS
 .DS_Store
