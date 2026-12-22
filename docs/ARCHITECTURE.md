@@ -99,8 +99,10 @@ dev/CI pipeline. No agent, retrieval, ingestion or LLM calls exist yet.
   insert/relabel a row into another tenant.
 - **Two database roles**:
   - `supportdesk_owner` — owns all tables, runs Alembic migrations, has
-    normal superuser-free DDL rights. Used only by the migration job, never
-    by request-serving code.
+    normal superuser-free DDL rights, and has `BYPASSRLS` (needed only so
+    the `resolve_api_key` function below can work under `FORCE ROW LEVEL
+    SECURITY`; see D-001). Used only by migrations and that one function,
+    never to serve a request directly.
   - `supportdesk_app` — used by the FastAPI app and Celery workers. Has
     `SELECT/INSERT/UPDATE/DELETE` grants but explicitly **no**
     `BYPASSRLS` and is not the owner of any table, so `FORCE ROW LEVEL
@@ -118,12 +120,12 @@ dev/CI pipeline. No agent, retrieval, ingestion or LLM calls exist yet.
   app role can read across tenants, and it returns no data beyond what
   auth needs (no key names, no other tenants' keys).
 - A platform-admin-only endpoint (`POST /v1/admin/tenants`) is the one
-  place that must write without any pre-existing tenant context (creating
-  tenant #1 ever). It is protected by a separate bearer secret from env
-  (`PLATFORM_ADMIN_TOKEN`), not by a tenant API key, and uses a short
-  SQL escape hatch (`SET LOCAL app.tenant_id` to the *newly created*
-  tenant's id after the insert, inside the same transaction, via a
-  `SECURITY DEFINER` insert function) — see D-002.
+  place that creates a tenant with no pre-existing tenant context. It is
+  protected by a separate bearer secret from env (`PLATFORM_ADMIN_TOKEN`),
+  not by a tenant API key. `tenants` itself has no RLS (it isn't
+  tenant-owned), so the insert is an ordinary app-role write; the handler
+  then runs `SET LOCAL app.tenant_id` to the new id for the rest of the
+  transaction — see D-002.
 
 ## Testing the isolation boundary
 

@@ -13,15 +13,24 @@ connection/transaction.
 `resolve_api_key(key_hash text) RETURNS TABLE(tenant_id uuid, scopes text[],
 revoked_at timestamptz, key_id uuid)`, owned by the migration/owner role,
 with `EXECUTE` granted only to the app role. It performs the lookup
-internally (bypassing RLS by virtue of running as its owner), but exposes
-only the four columns auth needs — never key names, hashes, or other
-tenants' rows in bulk.
+internally, but exposes only the four columns auth needs — never key
+names, hashes, or other tenants' rows in bulk.
+
+Because `api_keys` has `FORCE ROW LEVEL SECURITY` (which, unlike plain
+`ENABLE`, applies policies to the table owner too — see
+`docs/ARCHITECTURE.md`), the owner role itself needs `BYPASSRLS` for this
+`SECURITY DEFINER` function to see rows across tenants; a `SET LOCAL
+row_security = off` inside the function would not work, since that GUC
+makes an RLS-restricted query *error*, not bypass, for anyone who isn't
+already exempt from RLS. `supportdesk_owner` is granted `BYPASSRLS`
+precisely so this one function can work; it is never used to serve a
+request directly.
 
 **Reason**: Keeps `BYPASSRLS` off the app role entirely (the real
-isolation boundary), narrows the one necessary bypass to a single
-read-only, minimal-surface function instead of a table-wide exemption, and
-matches the Postgres-recommended pattern for "a lookup that must cross
-RLS boundaries by design" (e.g. session/auth tables).
+isolation boundary enforced per-request). The owner role's elevated
+privilege is narrowed in practice to this single read-only,
+minimal-surface function, instead of exposing `api_keys` wholesale or
+disabling `FORCE` on it.
 
 ## D-002: Creating the first tenant / admin-only tenant creation
 
@@ -31,16 +40,19 @@ platform operator secret, not a tenant API key.
 
 **Decision**: The endpoint requires `Authorization: Bearer
 <PLATFORM_ADMIN_TOKEN>` (compared via `secrets.compare_digest` against an
-env var, never persisted), and performs the insert through a
-`SECURITY DEFINER` function `create_tenant(name, slug, plan)` owned by the
-owner role, granted to the app role, which returns the new tenant row.
-`api_keys` creation for that tenant then proceeds as a normal RLS-scoped
-insert once `SET LOCAL app.tenant_id` is set to the newly-created id in
-the same transaction.
+env var, never persisted). `tenants` itself carries no `tenant_id` column
+and has no RLS policy (it is the root entity, not tenant-owned), so the
+app role can insert a row into it with no special function needed. The
+handler then runs `SET LOCAL app.tenant_id` to the newly-created tenant's
+id, in the same transaction, before any further RLS-scoped writes (e.g. an
+initial `api_keys` row for that tenant), so those satisfy the normal
+`WITH CHECK` policy as an ordinary app-role insert.
 
-**Reason**: Avoids ever disabling RLS or granting BYPASSRLS; narrows the
-cross-tenant exception to tenant creation alone, which is inherently an
-operation with no pre-existing tenant.
+**Reason**: No cross-tenant read/write ever happens here — there is
+nothing to bypass. This is simpler than a `SECURITY DEFINER` function
+(unlike D-001, where auth must look up an *existing* key without knowing
+its tenant yet) and keeps the admin-tenants endpoint's privileges
+identical to any other app-role request.
 
 ## D-003: API key format and hashing
 
