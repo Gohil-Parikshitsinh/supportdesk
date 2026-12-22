@@ -211,7 +211,7 @@ function SearchPlayground() {
               <li key={result.chunk_id} className="rounded-lg border p-3">
                 <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
                   <span className="bg-accent text-accent-foreground rounded-md px-1.5 py-0.5 font-medium">
-                    {result.citation_label}
+                    {result.citation.label}
                   </span>
                   <span className="text-muted-foreground">{result.filename}</span>
                   {result.section && <span className="text-muted-foreground">&middot; {result.section}</span>}

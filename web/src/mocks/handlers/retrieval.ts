@@ -31,7 +31,11 @@ export const retrievalHandlers = [
           vector_rank: Math.max(1, rank - 1),
           rrf_score: Number((1 / (60 + rank)).toFixed(5)),
           rerank_score: Number((1 - rank * 0.08).toFixed(3)),
-          citation_label: `[${rank}]`,
+          citation: {
+            chunk_id: `${doc.id}_chunk_${chunkIdx}`,
+            document_id: doc.id,
+            label: `[${rank}]`,
+          },
         }
       }),
     )

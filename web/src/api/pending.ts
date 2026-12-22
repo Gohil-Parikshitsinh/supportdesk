@@ -42,6 +42,19 @@ export interface RetrievalSearchRequest {
   rerank_top_n?: number
 }
 
+/** Matches the real `RetrievedChunkOut` shape from the merged Phase 1
+ * endpoint exactly (see docs/CONTRACTS.md "Phase 1: Retrieval" and
+ * docs/COORDINATION.md) -- a nested citation object `{chunk_id,
+ * document_id, label}`, not a flat `citation_label` string. This was a
+ * genuine mismatch against the originally-given pending contract
+ * (written before Phase 1 existed), caught and fixed during
+ * Phase 1-3 integration. */
+export interface RetrievalResultCitation {
+  chunk_id: string
+  document_id: string
+  label: string
+}
+
 export interface RetrievalResult {
   chunk_id: string
   document_id: string
@@ -53,7 +66,7 @@ export interface RetrievalResult {
   vector_rank: number | null
   rrf_score: number
   rerank_score: number | null
-  citation_label: string
+  citation: RetrievalResultCitation
 }
 
 export interface RetrievalSearchResponse {

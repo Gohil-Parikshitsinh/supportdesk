@@ -604,3 +604,34 @@ the Playwright accessibility check for that route.
 **Reason**: It was dead code doing active harm; nothing in the app ever
 relied on it, and keeping it would mean every future route starting
 with `/api...` risks the same collision.
+
+## D-009: `RETRIEVAL_FAKE_PROVIDERS` now also gates the worker's real ingestion task
+
+**Context**: Found during Phase 1/2/3 integration verification (see
+`docs/COORDINATION.md`, "Integration checks"): `Settings.retrieval_fake_providers`
+only ever controlled the API's query-time provider choice
+(`api/app/services/retrieval/factory.py`). The worker's real
+`ingest_document` task (`worker/worker/ml/registry.py`) unconditionally
+constructed `Bgem3EmbeddingProvider`/`BgeRerankerV2M3`, with no override
+at all, so a document uploaded through the real `docker compose` worker
+in an environment that cannot reach `huggingface.co` (this sandbox) could
+never reach `ready` -- it retries the blocked host and is eventually
+marked `failed`. Phase 1's own Definition of Done item ("uploading each
+seed document reaches ready") was only ever proven at the pytest level,
+which injects fakes directly as a function argument, bypassing the real
+Celery task entirely.
+
+**Decision**: `worker/worker/ml/registry.py`'s `get_embedding_provider()`/
+`get_reranker()` now check `Settings.retrieval_fake_providers` (the same
+flag, no new one) and return `FakeEmbeddingProvider`/`FakeReranker`
+(`api/app/services/retrieval/fakes.py`, already importable since
+`worker` depends on `api`) when it's true, falling back to the real
+`Bgem3EmbeddingProvider`/`BgeRerankerV2M3` otherwise -- unchanged default
+behavior for any environment that *can* reach Hugging Face.
+
+**Reason**: Minimal, narrowly-scoped fix reusing the existing flag and
+existing fakes rather than inventing a new mechanism; keeps real
+deployments' default behavior (`RETRIEVAL_FAKE_PROVIDERS=false`)
+completely unchanged, while letting this sandbox (and any other
+network-restricted CI) actually exercise the full upload -> ready
+pipeline end-to-end.
