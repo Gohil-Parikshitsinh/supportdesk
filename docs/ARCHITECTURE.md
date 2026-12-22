@@ -145,3 +145,84 @@ table returns zero rows (the fail-closed default).
 - No real Celery tasks — only the app skeleton, broker wiring, and the
   `with_tenant_context` helper, proven with a trivial `ping` task.
 - No built frontend screens beyond the health/me smoke-test page.
+
+## Phase 1: Retrieval -- plan
+
+Scope: document upload/ingestion, chunking, embeddings, hybrid retrieval
+(lexical + vector + rerank), citations. Touches `api/app/**/documents*`,
+`api/app/**/retrieval*`, `api/app/services/ingestion/`,
+`api/app/services/retrieval/`, `worker/worker/ingestion/`,
+`worker/worker/ml/`, `worker/worker/tasks.py`, `api/tests/`, `seed/docs/`,
+`eval/retrieval/`. Append-only edits to shared files (`Makefile`,
+`docker-compose.yml`, `README.md`, `docs/DECISIONS.md`,
+`api/openapi.json`), decisions prefixed `P1-`.
+
+**Request/data flow**
+
+```
+POST /v1/documents (multipart)
+  -> documents router -> Storage.save() (local disk) -> Document row
+     (status=uploaded) -> audit_log row -> enqueue Celery task
+     "supportdesk.ingest_document" (IngestDocumentPayload, already
+     defined in app/schemas/contracts.py)
+
+worker: ingest_document task (with_tenant_context)
+  -> status=processing
+  -> parse (PyMuPDF / python-docx / BeautifulSoup / plain read)
+  -> chunk by heading path, ~500 tokens, 15% overlap, sentence-safe
+  -> embed chunks in batches (EmbeddingProvider)
+  -> replace old chunks for this document_id, insert new ones
+  -> status=ready (or failed, with a readable error; transient errors
+     retried up to 3 times via Celery's bind+self.retry)
+
+GET/POST /v1/retrieval/search (admin-scope only) and the Phase 4 agent's
+future in-process call both go through api/app/services/retrieval/service.py
+search():
+  -> embed the query (EmbeddingProvider)
+  -> lexical_search() (Postgres FTS, 'simple' config, ts_rank_cd) and
+     vector_search() (pgvector HNSW, cosine) run concurrently, each on
+     its own tenant-scoped session/connection (top 20 each)
+  -> reciprocal_rank_fusion() (k=60) merges them into one ranked list
+  -> top `top_k` fused candidates go to the Reranker; the result is
+     sorted by rerank_score and the top `rerank_top_n` are returned as
+     RetrievedChunk, with format_citation()/citation objects attached by
+     the caller.
+```
+
+**Provider interfaces (`api/app/services/retrieval/providers.py`)**:
+`EmbeddingProvider.embed(texts) -> list[list[float]]` (1024-dim, matches
+`chunks.embedding vector(1024)`) and `Reranker.rerank(query, candidates)
+-> list[float]`. Three implementations exist behind these interfaces:
+
+- `FakeEmbeddingProvider` / `FakeReranker`
+  (`api/app/services/retrieval/fakes.py`): deterministic, dependency-free
+  (hashing-trick bag-of-words embeddings; lexical-overlap reranker
+  scores). Used by every test and by local/CI runs — never downloads a
+  model.
+- `Bgem3EmbeddingProvider` / `BgeRerankerV2M3`
+  (`worker/worker/ml/`, sentence-transformers + torch, worker image
+  only): the real, fixed-choice models, loaded once per worker process
+  and used directly by the ingestion task.
+- `WorkerEmbeddingProvider` / `WorkerReranker`
+  (`api/app/services/retrieval/remote.py`): thin Celery-RPC clients the
+  API process uses at query time (`send_task` + blocking `.get()` in a
+  thread) so the API image never imports torch/sentence-transformers --
+  see docs/DECISIONS.md P1-002. They call two new worker tasks,
+  `supportdesk.embed_texts` / `supportdesk.rerank_pairs`, which hold the
+  same lazily-constructed, process-wide singleton model instances the
+  ingestion task uses.
+
+Which concrete pair the API's `/v1/retrieval/search` endpoint uses is
+selected by `Settings.retrieval_fake_providers` (true in this sandbox's
+`api/.env` and in CI; false — i.e. real worker-backed — by default for
+`docker-compose.yml`/production). Everywhere a provider is actually
+exercised in a test, it is passed in directly as a `Fake*` instance, not
+selected through that flag.
+
+**Known limitation (see docs/DECISIONS.md P1-001)**: this sandbox's
+network policy blocks `huggingface.co`, so `Bgem3EmbeddingProvider` /
+`BgeRerankerV2M3` cannot actually download `BAAI/bge-m3` /
+`BAAI/bge-reranker-v2-m3` here. Both classes are fully implemented
+against the real libraries and are exactly what a reachable environment
+would run unmodified; only the live weights could not be fetched in this
+sandbox to prove inference end-to-end.

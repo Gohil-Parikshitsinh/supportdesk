@@ -216,3 +216,124 @@ guidance in `/root/.ccr/README.md` for `docker build`. Pinning pnpm via
 installs across machines/CI) and happens to sidestep the new release-age
 policy, which is a real, generally-useful pnpm feature, not something to
 disable.
+
+## P1-001: `BAAI/bge-m3` / `BAAI/bge-reranker-v2-m3` cannot be downloaded in this sandbox
+
+**Context**: Phase 1's fixed choice is `sentence-transformers` loading
+`BAAI/bge-m3` (embeddings, 1024-dim) and `BAAI/bge-reranker-v2-m3`
+(reranker) from the Hugging Face Hub at runtime, inside the worker. This
+session's network allowlist does not include `huggingface.co` or any HF
+CDN host. Attempting the real download reproduces this (from
+`worker/`, `uv run python -c "from sentence_transformers import
+SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"`):
+
+```
+requests.exceptions.ProxyError: (MaxRetryError("HTTPSConnectionPool(host='huggingface.co', port=443):
+Max retries exceeded with url: /BAAI/bge-m3/resolve/main/adapter_config.json
+(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed:
+403 Forbidden (agent proxy: no rule or network setting allows this host)')))"), ...)
+[agent-proxy] huggingface.co:443 — connect_rejected, HTTP 403
+(this session's network settings don't allow this host)
+```
+
+This is a sandbox network-policy error, not a model-quality or
+model-choice problem — nothing about the stack trace suggests the model
+itself is unsuitable.
+
+**Decision**: Keep the fixed choice. `EmbeddingProvider`/`Reranker`
+(`api/app/services/retrieval/providers.py`) are implemented as real
+interfaces; `Bgem3EmbeddingProvider`/`BgeRerankerV2M3`
+(`worker/worker/ml/`) are fully coded against `sentence-transformers`
+(`SentenceTransformer`/`CrossEncoder`) exactly as a reachable environment
+would run them — nothing in that code is mocked or stubbed, only the
+weights download cannot be exercised here. All ingestion and retrieval
+code paths are built and tested against `FakeEmbeddingProvider` /
+`FakeReranker` (`api/app/services/retrieval/fakes.py`), which CI and
+every test use unconditionally (see docs/ARCHITECTURE.md "Phase 1:
+Retrieval"). `make eval-retrieval`'s "real numbers" requirement is
+therefore **not met from real models in this sandbox**; see the eval
+report's header (`eval/retrieval/report.md`) for the honest statement of
+what did and didn't run, and the Phase 1 agent's final report for the
+same caveat.
+
+**Reason**: The prompt's own guardrail for exactly this situation: "If a
+model cannot be downloaded or is too slow on CPU, keep the provider
+interface, record the problem in DECISIONS.md and stop to report it,
+rather than silently switching models (the 1024-dimension column depends
+on this choice)." Switching to a reachable-but-different model would
+silently violate the fixed 1024-dim contract and the multilingual
+requirement without being asked to; reporting the real blocker plainly is
+the correct response, matching D-004/D-006/D-008's precedent for
+sandbox-specific, not product-quality, limitations.
+
+## P1-002: heavy ML libraries stay in the worker image; API uses a Celery-RPC provider at query time
+
+**Context**: Phase 1's retrieval debug endpoint and the future Phase 4
+agent need to embed a query and rerank candidates at request time from
+the API process, but the Workflow/Tool guidance is explicit: keep
+`torch`/`sentence-transformers` in the worker package only, not `api`'s.
+
+**Decision**: `api/app/services/retrieval/providers.py` defines the
+`EmbeddingProvider`/`Reranker` ABCs. The API never imports
+`sentence-transformers`/`torch` directly: its "real" implementations,
+`WorkerEmbeddingProvider`/`WorkerReranker`
+(`api/app/services/retrieval/remote.py`), are thin Celery clients that
+`send_task` to two new worker tasks (`supportdesk.embed_texts`,
+`supportdesk.rerank_pairs`) and block on `AsyncResult.get()` inside
+`asyncio.to_thread` so the event loop isn't blocked. Those worker tasks
+hold lazily-constructed, process-wide singleton model instances
+(`worker/worker/ml/registry.py`, `lru_cache`) shared with the ingestion
+task, so a model loads at most once per worker process. Which concrete
+provider pair the API uses is selected by `Settings.retrieval_fake_providers`
+(see `api/app/services/retrieval/factory.py`); the retrieval `search()`
+function itself only ever depends on the `EmbeddingProvider`/`Reranker`
+interfaces, never on which one is selected.
+
+**Reason**: Keeps the API's Docker image free of multi-GB ML
+dependencies (faster builds/deploys, smaller attack surface, independent
+scaling of the inference-heavy worker vs. the request-serving API) while
+still giving `/v1/retrieval/search` and later the agent a real,
+swappable, interface-typed provider — exactly what the prompt's own
+"provider interfaces so an API-based provider can be swapped in by
+config" fixed choice asks for. A synchronous in-process Celery round
+trip adds latency per query versus loading the model in-process, which
+is an accepted tradeoff for this portfolio project; a future
+API-hosted-model provider (e.g. a managed embeddings API) would plug into
+the same interface without any caller change.
+
+## P1-003: `chunks.tsv` recreated with the `'simple'` text search config
+
+**Context**: Phase 0's `chunks.tsv` generated column
+(`api/app/models/chunk.py`, migration `1621ef4132c8`) is
+`to_tsvector('english', content)`. Phase 1's fixed choice requires the
+`'simple'` config specifically so Hindi/Gujarati (and other
+non-English) tokens aren't run through the English stemmer/stopword
+list, which would silently mangle or drop them. This is a real
+functional requirement, not a style preference, and there is no way to
+query a generated column with a different `to_tsvector` config than the
+one baked into its `GENERATED ALWAYS AS` expression -- the Phase 0
+migration must be superseded for this table.
+
+**Decision**: Rather than editing migration `1621ef4132c8` (the Phase 1
+prompt is explicit: don't edit Phase 0 migrations), add a new,
+clearly-named migration,
+`api/alembic/versions/<rev>_phase1_chunks_tsv_simple_config.py`, that
+drops and recreates `chunks.tsv` as
+`GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED` and
+recreates `ix_chunks_tsv_gin` on it. `api/app/models/chunk.py` is updated
+to match (`Computed("to_tsvector('simple', content)", ...)`) since it's
+one of my allowed file areas (chunk/retrieval-adjacent model).
+
+**Reason**: `'simple'` only lowercases and tokenizes on whitespace/punctuation
+with no stemming and no stopword removal -- it treats Hindi/Gujarati
+tokens (and any other script) as opaque words instead of running them
+through English-specific normalization rules that don't apply to them,
+at the cost of losing English stemming (e.g. "refund"/"refunds" won't
+match as aggressively as under `'english'`). This is the documented,
+expected tradeoff versus true BM25/multilingual-aware lexical search:
+Postgres FTS with `'simple'` is closer to literal-token matching than
+BM25's term-frequency/document-length normalization (`ts_rank_cd` is a
+reasonable approximation, not an implementation of BM25's formula), and
+it has no language-aware stemming at all, English included -- acceptable
+for this project's multilingual requirement, and reranking is what's
+expected to recover most of the precision loss.
