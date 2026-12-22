@@ -682,9 +682,71 @@ Preflight **PASS** -- proceeding to launch Wave 2 subagents.
 
 | Track | Branch | PR | Status | Review round | Open issues |
 |---|---|---|---|---|---|
-| 5 (Guardrails/Handoff) | `phase-5-guardrails-handoff` | - | LAUNCHING | 0 | - |
+| 5 (Guardrails/Handoff) | `phase-5-guardrails-handoff` | [#1](https://github.com/Gohil-Parikshitsinh/supportdesk/pull/1) | MERGED | 1 | - |
 | 6 (Evaluation) | `phase-6-evaluation` | - | LAUNCHING | 0 | - |
-| 7 (Deploy) | `phase-7-deploy` | - | LAUNCHING | 0 | - |
-| UI (Product) | `phase-ui-product` | - | LAUNCHING | 0 | - |
+| 7 (Deploy) | `phase-7-deploy` | - | PENDING | 0 | - |
+| UI (Product) | `phase-ui-product` | - | PENDING | 0 | - |
 
 Merge order (fixed, per master-agent-wave-2-prompt.md): 5 -> 6 -> 7 -> UI.
+Launch order (this sandbox's sequential fallback, to avoid shared-port
+collisions across tracks): 5, 7, 6, UI.
+
+## Phase 5 (Guardrails & Handoff) -- review: PASS, merged
+
+PR #1 (`phase-5-guardrails-handoff` -> `integration`). Reviewed the full
+diff (45 files, +6535/-25); `app/agent/graph.py` untouched, the
+`app/contracts/registry.py` swap to `ProductionGuardrails`/
+`ProductionHandoffService`/`LangfuseTracer` is minimal and keeps Phase
+4's `Basic*`/`Db*`/`Log*` selectable via settings. New `vault_entries`
+table correctly gets `FORCE ROW LEVEL SECURITY` + the standard
+`tenant_isolation` policy in its own migration.
+
+Independent verification (own run, not the subagent's): fresh
+standalone Postgres/Redis (new containers) -> `alembic upgrade head`
+(single clean head) -> `ruff check app tests` / `mypy app` clean ->
+`uv run pytest -q` **299 passed** in ~49s. Read
+`tests/guardrails/test_pii.py`/`test_injection.py` in full: the DoD
+gates (`missed == []`, FP rate <=5%; recall >=95%, FPR <=5%) are real,
+unweakened assertions, and the injection "full pipeline" number is
+honestly caveated as FakeLLM-scripted-to-ground-truth (a pipeline-wiring
+check, not a real-accuracy claim) both in the code and the PR's own
+report.
+
+Live verification: built all 6 images from scratch, brought up the full
+stack, seeded 3 tenants, then drove a real turn (widget key) containing
+a phone number and an escalation trigger:
+- Handoff summary stored `<PHONE_IN_1>`, not the raw number -- masking
+  holds even in a field outside the chat transcript itself.
+- Full claim -> reply -> resolve lifecycle via REST matched the
+  documented conflict semantics exactly (second-agent claim -> 409 with
+  `assigned_to`; reply before claim -> 409).
+- Cross-tenant isolation: a second tenant's admin key got 404 on the
+  first tenant's handoff id, and an empty list from `GET /v1/handoffs`.
+- Widget key on `/v1/handoffs` -> 403 (admin-scope enforced).
+- `GET /v1/usage` totals matched the real turn exactly (1 conversation,
+  1 escalation, real token counts).
+- Webhook to the mock tenant API delivered (200) -- delayed ~2 minutes
+  behind an unrelated backlog of document-ingestion retries (see below),
+  not a Phase 5 defect.
+
+Non-blocking notes: `VaultService.resolve()` isn't wired into the live
+tool-calling path yet (correctly out of this phase's file areas,
+flagged as a known gap in the PR and `docs/ARCHITECTURE.md`); the
+"repeated failures in one conversation" escalation heuristic is
+deliberately not implemented (the `Guardrails` protocol has no
+`conversation_id` in scope -- approximating it per-tenant would
+conflate different customers' conversations, so this is the right call,
+documented as P5-004). Also reconfirmed (pre-existing, not introduced
+by this phase): in this sandbox, the ingestion embedding model
+(`BAAI/bge-m3`) can't reach `huggingface.co` and retries for a while,
+which can delay unrelated queued Celery tasks queued around the same
+time (worth remembering for Phase 6's eval runs, which may seed+query
+in one burst).
+
+Self-approval is refused by GitHub for a PR opened under this same
+account (`gh api .../pulls/1/reviews -f event=APPROVE` ->
+"Can not approve your own pull request"), so the verdict above was
+posted as an issue comment instead:
+https://github.com/Gohil-Parikshitsinh/supportdesk/pull/1#issuecomment-7964580723
+
+**Verdict: PASS. Merging into `integration` with `--no-ff`.**
