@@ -881,3 +881,40 @@ touching anything outside their already-approved file areas. Not
 merging PR #3 yet regardless -- it is also third in the fixed merge
 order (5 -> 6 -> 7 -> UI), behind the still-unmerged Phase 6 and the
 approved-but-held Phase 7.
+
+## Phase 6 (Evaluation) -- review: PASS, merging into `integration`
+
+PR #4 (`phase-6-evaluation` -> `integration`, 38 files, +7968/-1). File
+scope confirmed clean (`eval/agent/`, `api/app/routers/eval_runs.py` +
+its model/schema/migration/tests, append-only shared sections -- no
+`web/` touched). Manual review: exactly 150 cases in the required
+category counts (30/25/25/25/15/15/15), each grounded in real seed data;
+`eval/agent/policy_check.py` and `eval/agent/runner.py` import nothing
+from `app/` (true black-box independence); the new `eval_runs` table
+correctly has no RLS (platform-level, same precedent as `tenants`
+itself), gated by `require_platform_admin`.
+
+Independent from-scratch re-verification (fresh DB/containers, not
+reused from the subagent's own run) reproduced **every single claimed
+number exactly**, including non-trivial computed values that would be
+hard to fake by accident: full api suite 306 passed (299 post-Phase-5
+baseline + 7 new), `eval/agent/tests` 16 passed, CI smoke 2 passed/0
+violations, judge agreement 0.9667 (29/30, same single disagreement
+case), the full 150-case FakeLLM baseline run's exact three metrics
+(groundedness 0.0, correct_escalation 0.2933, policy_violations 0, with
+the "every case escalates because FakeLLM always returns confidence 0.4"
+explanation confirmed against real DB rows: 150 conversations, 150
+handoffs). `openapi.json`'s diff confirmed purely additive. The policy
+checker's "plants a violation via a real DB row" test confirmed genuine
+(inserts a real ORM row under RLS tenant context, not a hand-built
+dict). The two product discrepancies in P6-001 (Kapda's refund-policy
+doc says 30 days vs. the validator's 7; the exchange-policy doc
+describes a day-limit the validator never checks) confirmed real against
+the actual seed documents and YAML config, not fabricated. No `web/`
+files touched, confirmed.
+
+Zero discrepancies found anywhere -- the first of the four wave-2 tracks
+this session where independent re-verification found nothing to correct,
+not even a minor one.
+
+**Verdict: PASS. Merging into `integration` with `--no-ff`.**
