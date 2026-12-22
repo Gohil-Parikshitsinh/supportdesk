@@ -247,19 +247,6 @@ export interface ConversationMessage {
   steps: AgentEvent[]
 }
 
-/** PENDING (see docs/DECISIONS.md P3-010, still true in Phase 4): there is
- * no real `/v1/handoffs` endpoint yet (Phase 5) -- `claim`/`reply`/`resolve`
- * stay MSW-mocked, and only the *mocked* conversation objects carry this
- * embedded `handoff` field (the real `GET /v1/conversations` response
- * doesn't have one at all: omit it, don't send `null`). */
-export interface Handoff {
-  id: string
-  reason: string
-  confidence: number
-  claimed_by: string | null
-  created_at: string
-}
-
 export interface ConversationSummary {
   id: string
   customer_ref: string | null
@@ -270,8 +257,6 @@ export interface ConversationSummary {
   last_message_at: string | null
   created_at: string
   updated_at: string
-  /** Mocked-only -- see the `Handoff` doc comment above. */
-  handoff?: Handoff | null
 }
 
 export interface ConversationListResponse {
@@ -285,16 +270,68 @@ export interface ConversationDetail {
   actions: (ActionCall & { id: string; created_at: string })[]
 }
 
+// ---------------------------------------------------------------------------
+// Phase 5: handoffs -- matches the merged `api/app/routers/handoffs.py`
+// contract exactly (`HandoffOut`/`HandoffListResponse`/`ClaimRequest`/
+// `ReplyRequest`/`ReplyResponse`/`ResolveRequest`), not the Phase 3 guess
+// embedded on `ConversationSummary.handoff` that preceded it.
+// ---------------------------------------------------------------------------
+
+export type HandoffStatus = 'open' | 'claimed' | 'resolved'
+
+export interface HandoffItem {
+  id: string
+  conversation_id: string
+  reason: string
+  confidence: number | null
+  summary: string | null
+  status: HandoffStatus
+  assigned_to: string | null
+  created_at: string
+  claimed_at: string | null
+  resolved_at: string | null
+  customer_ref: string | null
+  last_message_preview: string | null
+}
+
+export interface HandoffListResponse {
+  items: HandoffItem[]
+  next_cursor: string | null
+}
+
+export interface HandoffClaimRequest {
+  agent_name: string
+}
+
 export interface HandoffReplyRequest {
   content: string
+}
+
+export interface HandoffReplyResponse {
+  id: string
+  conversation_id: string
+  role: string
+  content: string
+  created_at: string
 }
 
 export interface HandoffResolveRequest {
   hand_back_to_bot: boolean
 }
 
+/** Mirrors the payloads `app/handoff/service.py` publishes onto
+ * `handoffs_channel_for(tenant_id)`, relayed verbatim by `WS
+ * /v1/handoffs/ws` (`app/routers/handoffs.py::handoffs_ws`). */
+export type HandoffWSEvent =
+  | { type: 'handoff.created'; handoff: HandoffItem }
+  | { type: 'handoff.updated'; handoff: HandoffItem }
+  | { type: 'conversation.message'; conversation_id: string; message: ConversationMessage }
+
 // ---------------------------------------------------------------------------
-// Phase 4/5: usage
+// Phase 4/5: usage -- matches the merged `UsageSummary`/`DailyUsage`/
+// `UsageTotals` schemas exactly. There is no `recent_escalations` field on
+// the real response (the Phase 3 guess invented one): the dashboard gets
+// "recent escalations" from `GET /v1/handoffs?status=open` instead.
 // ---------------------------------------------------------------------------
 
 export interface UsageDailyPoint {
@@ -303,19 +340,61 @@ export interface UsageDailyPoint {
   resolved_by_bot: number
   escalations: number
   tool_calls: number
+  input_tokens: number
+  output_tokens: number
+}
+
+export interface UsageTotals {
+  conversations: number
+  resolved_by_bot: number
+  escalations: number
+  tool_calls: number
+  input_tokens: number
+  output_tokens: number
+  resolution_rate: number
 }
 
 export interface UsageResponse {
-  from: string
-  to: string
-  totals: {
-    conversations: number
-    resolution_rate: number
-    escalations: number
-    tool_calls: number
-  }
+  totals: UsageTotals
   daily: UsageDailyPoint[]
-  recent_escalations: ConversationSummary[]
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: eval results -- PENDING, Phase 6 has not merged into
+// `integration` yet. Typed exactly from the contract given in
+// prompts/phase-ui-product-prompt.md; MSW-mocked (group `EVAL`) until the
+// real `GET /v1/eval/runs/latest` exists. See docs/DESIGN.md "PENDING for
+// backend phases".
+// ---------------------------------------------------------------------------
+
+export interface EvalCategoryResult {
+  category: string
+  count: number
+  passed: number
+}
+
+export interface EvalCase {
+  id: string
+  tenant: string
+  category: string
+  passed: boolean
+  failure_reason: string | null
+  trace_url: string | null
+}
+
+export interface EvalRun {
+  run_id: string
+  created_at: string
+  llm_model: string
+  judge_model: string
+  total: number
+  metrics: {
+    groundedness: number
+    correct_escalation: number
+    policy_violations: number
+  }
+  by_category: EvalCategoryResult[]
+  cases: EvalCase[]
 }
 
 // ---------------------------------------------------------------------------

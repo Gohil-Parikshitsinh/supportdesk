@@ -1,6 +1,6 @@
 import { cn } from '@/lib/utils'
 
-import type { DocumentStatus, Verdict } from '@/api/pending'
+import type { DocumentStatus, HandoffStatus, Verdict } from '@/api/pending'
 
 const DOCUMENT_STATUS_STYLE: Record<DocumentStatus, string> = {
   ready: 'bg-status-ready/15 text-status-ready border-status-ready/30',
@@ -34,6 +34,40 @@ export function DocumentStatusBadge({ status }: { status: DocumentStatus }) {
         )}
       />
       {status}
+    </span>
+  )
+}
+
+const HANDOFF_STATUS_STYLE: Record<HandoffStatus, string> = {
+  open: 'bg-status-processing/15 text-status-processing border-status-processing/30',
+  claimed: 'bg-status-uploaded/15 text-status-uploaded border-status-uploaded/30',
+  resolved: 'bg-status-ready/15 text-status-ready border-status-ready/30',
+}
+
+const HANDOFF_STATUS_LABEL: Record<HandoffStatus, string> = {
+  open: 'Waiting',
+  claimed: 'Claimed',
+  resolved: 'Resolved',
+}
+
+export function HandoffStatusBadge({ status }: { status: HandoffStatus }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium',
+        HANDOFF_STATUS_STYLE[status],
+      )}
+      data-testid="handoff-status-badge"
+    >
+      <span
+        className={cn(
+          'size-1.5 rounded-full',
+          status === 'open' && 'bg-status-processing animate-pulse',
+          status === 'claimed' && 'bg-status-uploaded',
+          status === 'resolved' && 'bg-status-ready',
+        )}
+      />
+      {HANDOFF_STATUS_LABEL[status]}
     </span>
   )
 }
