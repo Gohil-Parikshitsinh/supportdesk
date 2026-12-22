@@ -113,6 +113,11 @@ async def _clean_database() -> AsyncGenerator[None, None]:
     engine = get_owner_engine()
     async with engine.connect() as conn:
         await conn.execute(text("TRUNCATE tenants CASCADE"))
+        # Phase 6: eval_runs is platform-level, not tenant-owned (no
+        # tenant_id/FK to tenants -- see docs/DECISIONS.md P6-004), so
+        # "TRUNCATE tenants CASCADE" above never reaches it; truncated
+        # separately for the same per-test clean-slate guarantee.
+        await conn.execute(text("TRUNCATE eval_runs"))
         await conn.commit()
     yield
 

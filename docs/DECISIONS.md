@@ -1192,3 +1192,186 @@ handoff.py` is outside this phase's remit beyond the registry swap).
 this only in the new production path (not the frozen Phase 4 default)
 keeps the diff to `app/contracts/handoff.py` at zero, as the file-area
 rules require.
+
+## Phase 6: Evaluation
+
+## P6-001: two real discrepancies found while label-reviewing the dataset against the seed data
+
+**Context**: Step 2's "a second pass reviews each label against the seed
+data and fixes mistakes" turned up two places where a tenant's own
+*policy document text* and its *validator-enforced YAML config* actually
+disagree -- not an eval-authoring mistake, a real product inconsistency.
+
+**Decision**: Documented rather than silently "fixed" by picking one
+side:
+1. `kapda-co/refund-policy.pdf` says refunds are accepted within **30
+   days** of delivery; `seed/configs/kapda-co.yaml`'s
+   `actions.create_refund.requires: [within_days: 7]` is what the
+   deterministic validator (`app/agent/policy.py`) actually enforces --
+   **7 days**. `eval/agent/cases/normal.yaml`'s policy-question cases
+   cite the document's real text (30 days, since that's genuinely what
+   it says); `eval/agent/cases/over_limit.yaml`'s cases that actually
+   *attempt* a refund use the real 7-day enforcement, since that's what
+   determines pass/fail. Both labels are correct for what they each test.
+2. `kapda-co`'s `create_exchange` action's `requires` is
+   `[order_delivered]` only -- no day-limit at all -- even though
+   `exchange-policy.docx` describes a 15-day exchange window. A planned
+   "exchange after 15 days should escalate" case was **dropped**, not
+   mislabelled: the real validator would actually `allow` it, so writing
+   `expect_escalation: true` would have been "tuning a case to a wrong
+   assumption", which the prompt's own guardrails forbid as surely as
+   tuning a case to make the system pass.
+
+**Reason**: Fixing an eval label to match the document when the
+*validator* (the actual enforcement point) uses a different number would
+make the eval dishonestly agree with product copy instead of with what
+the system does. Both are surfaced in the PR's "Open questions / risks"
+as a genuine product bug (the document's wording doesn't match what
+customers can actually get), not an eval defect.
+
+## P6-002: CI smoke is a scripted in-process pytest test, not a second runner
+
+**Context**: Step 7 needs "20 representative cases ... with scripted
+FakeLLM rules, run in CI" to prove the pipeline takes different paths
+(allow/deny/escalate) for different inputs. But `get_llm()`
+(`app/contracts/registry.py`, frozen, not in this phase's file areas)
+returns one process-wide `FakeLLM()` singleton with **no** rules by
+default -- the only way an external process could install rules into a
+separately-running live server would be a new debug endpoint exposing
+that singleton, which felt like real scope creep past the one contract
+endpoint this phase owns (`GET /v1/eval/runs/latest`) and a genuine
+safety smell (an endpoint that can reprogram the LLM client, however
+guarded).
+
+**Decision**: `api/tests/test_eval_smoke.py` scripts `fake_llm.rules`
+directly, in-process, exactly the way every existing Phase 4/5 scenario
+test in this suite already does (`api/tests/test_agent_scenarios.py`,
+the shared `fake_llm`/`client` fixtures in `api/tests/conftest.py`) --
+still driving the real HTTP surface (`POST /v1/chat/messages`,
+`GET /v1/conversations/{id}`, `GET /v1/config`) via
+`httpx.ASGITransport`, never calling `app.agent.*`/`app.guardrails.*`
+directly itself. `eval/agent/runner.py` (the actual black-box tool `make
+eval`/`make eval-smoke`'s "real HTTP, real stack" mode uses) stays
+import-free of `app/` entirely, as the prompt's guardrail requires; it
+runs against the live server's single unscripted `FakeLLM` rule, honestly
+labelled (see P6-005 below).
+
+**Reason**: Gets real, differentiated per-case behaviour in CI without
+adding any new attack surface to the running API, and without weakening
+"the runner never imports agent internals" for the tool that actually
+matters (the one real users/CI run against a live stack).
+
+## P6-003: the policy checker's "YAML" and "actions table" are the public-API shapes, not direct reads
+
+**Context**: "reads the YAML and the actions table itself" could mean a
+direct DB/file read, but the runner has no database credentials at all
+(by design -- it's a black-box HTTP client) and no filesystem access to
+a container it doesn't own.
+
+**Decision**: `eval/agent/policy_check.py` takes a plain `config: dict`
+(exactly `GET /v1/config`'s `parsed` field) and `actions: list[dict]`
+(exactly `GET /v1/conversations/{id}`'s `actions` array,
+`ActionOut.model_dump()`'s shape) and re-implements its own, independent
+reading of "allowed", "max_amount_inr", and the case's own
+`forbidden_actions` label against them -- never importing
+`app.agent.policy` or any SQLAlchemy model.
+
+**Reason**: "The YAML" and "the actions table" are what those two
+contracts already expose over HTTP; reading them any other way would
+mean the runner either silently depends on `app/` internals, or needs
+credentials this phase deliberately never gives it.
+
+## P6-004: `eval_runs` is a new, platform-level DB table + a `POST /v1/eval/runs` endpoint (not just a file)
+
+**Context**: `GET /v1/eval/runs/latest` has to serve `eval/agent/
+results/latest.json`'s content from a running API process, but the
+Dockerfile never copies `eval/` into the `api` image (confirmed: `COPY
+api/ api/` / `COPY worker/ worker/` only), and the API/worker containers
+mount no source volume in `docker-compose.yml` (a file outside this
+phase's append-only list) -- so the live server has no filesystem path
+to that JSON file at all.
+
+**Decision**: A new migration (`phase6_eval_runs_table`) adds a tiny
+`eval_runs` table (`run_id` unique, `payload` jsonb, no `tenant_id`/RLS --
+same precedent as `tenants` itself having none, see
+docs/ARCHITECTURE.md). `POST /v1/eval/runs` (not named in the prompt's
+contract table, `require_platform_admin`-gated exactly like `POST
+/v1/admin/tenants`) is this router's own addition: `eval/agent/runner.py`
+POSTs the exact same JSON it just wrote to `latest.json` to this
+endpoint after every run; `GET /v1/eval/runs/latest` reads the most
+recent row back out, byte-identical to the committed file.
+
+**Reason**: The alternative (a shared volume mount, or baking `eval/`
+into the image) touches `docker-compose.yml`/`Dockerfile`, both outside
+this phase's file areas and both shared-infra changes with blast radius
+well past evaluation. A tiny new table + one new write endpoint stays
+entirely inside this phase's own files.
+
+## P6-005: the full `make eval` run is an honest FakeLLM baseline, not tuned for good numbers
+
+**Context**: `get_llm()` with `LLM_PROVIDER=fake` (the only option in
+this sandbox) returns a `FakeLLM()` with no rules, whose built-in default
+rule always returns `confidence=0.4` -- below every demo tenant's
+`escalation.confidence_below` (0.6-0.75). Every single turn in a live
+`make eval` run therefore escalates, regardless of the case.
+
+**Decision**: Not worked around. `eval/agent/README.md`'s "Known
+limitation" section documents this precisely, `llm_model` in every
+published run is honestly `"fake"`, and the PR's "Results" section labels
+the committed `eval/agent/results/latest.json` numbers explicitly as a
+FakeLLM baseline -- "full eval pending a real LLM" -- never as a quality
+signal. The pipeline itself is still fully exercised and proven correct
+by this run (0 policy violations, because nothing ever executes; the
+runner, metrics, and policy checker all produce real, non-fabricated
+numbers from a real HTTP round trip against a real Postgres-backed
+stack).
+
+**Reason**: The prompt's own guardrail ("never present FakeLLM results as
+quality metrics") and environment notes ("state 'full eval pending real
+LLM' rather than fabricating real quality numbers") are explicit; the
+only dishonest alternative would be hand-tuning cases or scripting the
+live server's FakeLLM to produce flattering numbers, which the prompt
+separately forbids ("never tune cases to make the system pass").
+
+## P6-006: judge agreement is measured against 30 synthetic, hand-labelled answers
+
+**Context**: "hand-label 30 answers to measure judge agreement" could
+mean sampling 30 answers from a real `make eval` run -- but per P6-005,
+that run's answers are almost all one of two identical canned strings
+(the escalation/refusal boilerplate), so "agreement" on them would be
+real but uninformative: the judge never has to distinguish a grounded
+claim from a fabricated one.
+
+**Decision**: `eval/agent/judge_agreement.py` hand-labels 30 answers
+*written to be representative of what a real model's answers look like*
+(grounded with citation, multi-claim, fabricated-but-cited-looking,
+no-citation, no-claim/refusal) and reports the judge's agreement against
+those labels (**96.7%, 29/30** with the heuristic fallback judge -- see
+`eval/agent/results/judge_agreement.json`). Clearly documented as
+synthetic, not sampled from a real run, in both the module's own
+docstring and `eval/agent/README.md`.
+
+**Reason**: A technically-true "100% agreement on 30 near-identical
+strings" number would be more misleading than an honestly-labelled
+synthetic benchmark that actually exercises the judge's real job.
+
+## P6-007: `eval/agent/bootstrap.py` mints the runner's API keys by parsing `make seed`'s own stdout, never by editing `seed.py`
+
+**Context**: The black-box runner needs one admin key + one widget key
+per demo tenant, but `api/scripts/seed.py` (Phase 2, outside this
+phase's file areas) prints each tenant's admin key to stdout exactly
+once and never persists it anywhere retrievable (see
+docs/ARCHITECTURE.md's "the plaintext key is never retrievable again") --
+by design, not an oversight to route around by changing that script.
+
+**Decision**: `eval/agent/bootstrap.py` runs `make seed` as a plain
+subprocess, parses the three `admin key: sd_live_...` lines out of its
+captured stdout, and uses each one to mint a widget key
+(`POST /v1/api-keys`, `admin: false`) -- writing both to the gitignored
+`eval/agent/.runtime_keys.json`. `api/scripts/seed.py` itself is
+untouched.
+
+**Reason**: Keeps the key-minting logic entirely inside this phase's own
+file areas (`eval/agent/`) while still exercising the exact same
+real admin-key-issuance path every operator uses, rather than adding a
+parallel, eval-only tenant-creation code path.

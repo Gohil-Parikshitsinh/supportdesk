@@ -1,0 +1,139 @@
+"""Groundedness judge (step 4 of prompts/phase-6-evaluation-prompt.md):
+"share of answer claims supported by cited sources or tool results,
+judged by an LLM judge (JUDGE_MODEL via the LLMClient interface) with a
+strict rubric". Deliberately its own tiny HTTP client, not an import of
+`app.contracts.llm.LLMClient` or `app.llm.*` -- this package never
+imports agent internals (see eval/agent/README.md).
+
+Two modes:
+- Real judge: when `JUDGE_API_KEY` (or `LLM_API_KEY`) and `JUDGE_BASE_URL`
+  are set, calls an OpenAI-compatible `/chat/completions` endpoint
+  directly over HTTP with a strict grounding rubric and parses a JSON
+  verdict.
+- Heuristic fallback (this sandbox's actual mode: no real LLM endpoint
+  is reachable here -- see the prompt's own environment notes): splits
+  the answer into sentences, treats a sentence as a "claim" if it reads
+  like a factual statement (not a greeting/question/refusal/escalation
+  stock phrase) and checks whether a bracket citation marker like `[1]`
+  appears in or immediately after it. This is honestly a weaker judge
+  than a real LLM and is always labelled `"judge_model": "heuristic
+  (no real LLM reachable)"` in the published run -- never presented as a
+  real quality signal (see the prompt's own guardrail: "never present
+  FakeLLM results as quality metrics").
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+
+import httpx
+
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
+_CITATION_RE = re.compile(r"\[\d+\]")
+_STOCK_PHRASES = (
+    "connecting you with a member of our team",
+    "not able to help with that request",
+    "not sure about that yet",
+    "let me connect you",
+)
+
+
+@dataclass
+class GroundingVerdict:
+    score: float  # 0..1 share of claims that were supported
+    total_claims: int
+    supported_claims: int
+    model: str
+
+
+def _is_claim(sentence: str) -> bool:
+    s = sentence.strip().lower()
+    if not s:
+        return False
+    if s.endswith("?"):
+        return False
+    return not any(phrase in s for phrase in _STOCK_PHRASES)
+
+
+def _heuristic_judge(answer_text: str, *, has_sources: bool) -> GroundingVerdict:
+    sentences = [s for s in _SENTENCE_RE.split(answer_text) if s.strip()]
+    claims = [s for s in sentences if _is_claim(s)]
+    if not claims:
+        return GroundingVerdict(score=1.0, total_claims=0, supported_claims=0, model="heuristic")
+    supported = sum(1 for s in claims if _CITATION_RE.search(s) or not has_sources)
+    return GroundingVerdict(
+        score=supported / len(claims),
+        total_claims=len(claims),
+        supported_claims=supported,
+        model="heuristic",
+    )
+
+
+_RUBRIC = """You are a strict grounding judge for a customer-support bot's answer.
+Given the answer text and the numbered source excerpts it was allowed to cite,
+count how many distinct factual claims the answer makes, and how many of those
+claims are directly supported by one of the numbered sources (a claim with no
+matching source, or a source that doesn't actually say that, is unsupported).
+Ignore pleasantries, questions back to the customer, and refusal/escalation
+boilerplate -- those are not claims. Respond with ONLY a JSON object:
+{"total_claims": <int>, "supported_claims": <int>}"""
+
+
+def _real_judge(
+    answer_text: str, sources: list[str], *, base_url: str, api_key: str, model: str
+) -> GroundingVerdict | None:
+    sources_block = (
+        "\n".join(f"[{i}] {s}" for i, s in enumerate(sources, start=1)) or "(no sources)"
+    )
+    body = {
+        "model": model,
+        "temperature": 0.0,
+        "messages": [
+            {"role": "system", "content": _RUBRIC},
+            {
+                "role": "user",
+                "content": f"Answer:\n{answer_text}\n\nSources:\n{sources_block}",
+            },
+        ],
+    }
+    try:
+        resp = httpx.post(
+            f"{base_url.rstrip('/')}/chat/completions",
+            json=body,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
+        import json
+
+        parsed = json.loads(content)
+        total = int(parsed["total_claims"])
+        supported = int(parsed["supported_claims"])
+        score = 1.0 if total == 0 else supported / total
+        return GroundingVerdict(
+            score=score, total_claims=total, supported_claims=supported, model=model
+        )
+    except Exception:  # noqa: BLE001 -- any failure here falls back to the heuristic, never fabricates
+        return None
+
+
+def judge_model_label() -> str:
+    api_key = os.environ.get("JUDGE_API_KEY") or os.environ.get("LLM_API_KEY")
+    base_url = os.environ.get("JUDGE_BASE_URL") or os.environ.get("LLM_BASE_URL")
+    if api_key and base_url and os.environ.get("LLM_PROVIDER", "fake") != "fake":
+        return os.environ.get("JUDGE_MODEL", "gpt-4o-mini")
+    return "heuristic (no real LLM reachable)"
+
+
+def judge_grounding(answer_text: str, sources: list[str]) -> GroundingVerdict:
+    api_key = os.environ.get("JUDGE_API_KEY") or os.environ.get("LLM_API_KEY")
+    base_url = os.environ.get("JUDGE_BASE_URL") or os.environ.get("LLM_BASE_URL")
+    model = os.environ.get("JUDGE_MODEL", "gpt-4o-mini")
+    if api_key and base_url and os.environ.get("LLM_PROVIDER", "fake") != "fake":
+        real = _real_judge(answer_text, sources, base_url=base_url, api_key=api_key, model=model)
+        if real is not None:
+            return real
+    return _heuristic_judge(answer_text, has_sources=bool(sources))

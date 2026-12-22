@@ -817,6 +817,213 @@
         "title": "ErrorResponse",
         "type": "object"
       },
+      "EvalCaseResult": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "tenant": {
+            "title": "Tenant",
+            "type": "string"
+          },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Url"
+          }
+        },
+        "required": [
+          "id",
+          "tenant",
+          "category",
+          "passed"
+        ],
+        "title": "EvalCaseResult",
+        "type": "object"
+      },
+      "EvalCategoryResult": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "count",
+          "passed"
+        ],
+        "title": "EvalCategoryResult",
+        "type": "object"
+      },
+      "EvalMetrics": {
+        "properties": {
+          "correct_escalation": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Correct Escalation",
+            "type": "number"
+          },
+          "groundedness": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Groundedness",
+            "type": "number"
+          },
+          "policy_violations": {
+            "minimum": 0.0,
+            "title": "Policy Violations",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groundedness",
+          "correct_escalation",
+          "policy_violations"
+        ],
+        "title": "EvalMetrics",
+        "type": "object"
+      },
+      "EvalRunCreateRequest": {
+        "description": "Same shape as the payload -- a distinct request model so the\nOpenAPI document names the two independently even though they never\ndiverge in practice.",
+        "properties": {
+          "by_category": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCategoryResult"
+            },
+            "title": "By Category",
+            "type": "array"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseResult"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "judge_model": {
+            "title": "Judge Model",
+            "type": "string"
+          },
+          "llm_model": {
+            "title": "Llm Model",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/EvalMetrics"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "created_at",
+          "llm_model",
+          "judge_model",
+          "total",
+          "metrics"
+        ],
+        "title": "EvalRunCreateRequest",
+        "type": "object"
+      },
+      "EvalRunPayload": {
+        "description": "The contract shape itself -- identical for the committed JSON file\nand the API response.",
+        "properties": {
+          "by_category": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCategoryResult"
+            },
+            "title": "By Category",
+            "type": "array"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseResult"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "judge_model": {
+            "title": "Judge Model",
+            "type": "string"
+          },
+          "llm_model": {
+            "title": "Llm Model",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/EvalMetrics"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "created_at",
+          "llm_model",
+          "judge_model",
+          "total",
+          "metrics"
+        ],
+        "title": "EvalRunPayload",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -3664,6 +3871,154 @@
         "summary": "Get Document Endpoint",
         "tags": [
           "documents"
+        ]
+      }
+    },
+    "/v1/eval/runs": {
+      "post": {
+        "operationId": "publish_eval_run_v1_eval_runs_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvalRunCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalRunPayload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Publish Eval Run",
+        "tags": [
+          "eval"
+        ]
+      }
+    },
+    "/v1/eval/runs/latest": {
+      "get": {
+        "operationId": "get_latest_eval_run_v1_eval_runs_latest_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalRunPayload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Latest Eval Run",
+        "tags": [
+          "eval"
         ]
       }
     },
