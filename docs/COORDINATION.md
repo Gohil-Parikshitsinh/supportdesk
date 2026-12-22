@@ -10,9 +10,17 @@ phase subagent.
 | Phase | Branch | Worktree | Status | Round | Open issues |
 |---|---|---|---|---|---|
 | 0 (Foundation) | `phase-0` | (main checkout) | DONE | - | None. Re-verified: 14/14 pytest pass, `make up`/`make seed` clean, CI config present. |
-| 1 (Retrieval) | `phase-1-retrieval` | `../supportdesk-phase-1` | PENDING | 0 | Not started yet |
-| 2 (Config + tools) | `phase-2-config-tools` | `../supportdesk-phase-2` | PENDING | 0 | Not started yet |
-| 3 (Frontend) | `phase-3-frontend` | `../supportdesk-phase-3` | PENDING | 0 | Not started yet |
+| 1 (Retrieval) | `phase-1-retrieval` | `../supportdesk-phase-1` | IN PROGRESS | 0 | Subagent launched, using alternate ports 5433/6380 for its own dev DB to avoid colliding with Phase 2's use of 5432/6379 |
+| 2 (Config + tools) | `phase-2-config-tools` | `../supportdesk-phase-2` | IN PROGRESS | 0 | Subagent launched, using default ports 5432/6379/8000/5173 + 9001-9003 for mock APIs |
+| 3 (Frontend) | `phase-3-frontend` | `../supportdesk-phase-3` | IN PROGRESS | 0 | Subagent launched, no DB needed (mocks), uses alternate vite port 5174 |
+
+All three launched in parallel after all: each phase's own dev/test
+Postgres+Redis use disjoint ports (Phase 2 keeps the docker-compose.yml
+defaults 5432/6379 since it's also editing that file; Phase 1 uses
+standalone containers on 5433/6380; Phase 3 needs no database). This
+avoids the port collision that running all three against the same
+docker-compose.yml ports simultaneously would cause, while still getting
+real parallelism instead of the slower sequential fallback.
 
 ## Environment constraints noted up front
 
