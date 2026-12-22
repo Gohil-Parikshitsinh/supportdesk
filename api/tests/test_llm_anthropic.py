@@ -1,0 +1,124 @@
+import httpx
+import respx
+
+from app.contracts.models import ChatMsg, ToolSpec
+from app.llm.anthropic_client import AnthropicLLM
+
+BASE_URL = "https://api.anthropic.example.com"
+
+
+def _llm() -> AnthropicLLM:
+    return AnthropicLLM(api_key="test-key", model="claude-test", base_url=BASE_URL)
+
+
+@respx.mock
+async def test_plain_text_completion() -> None:
+    respx.post(f"{BASE_URL}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "Hello there!"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 10, "output_tokens": 4},
+            },
+        )
+    )
+    response = await _llm().complete(
+        [ChatMsg(role="system", content="Be nice."), ChatMsg(role="user", content="hi")]
+    )
+    assert response.text == "Hello there!"
+    assert response.usage.input_tokens == 10
+    assert response.usage.output_tokens == 4
+
+
+@respx.mock
+async def test_tool_call_is_parsed() -> None:
+    respx.post(f"{BASE_URL}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "msg_2",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "get_order",
+                        "input": {"order_id": "KC-1001"},
+                    }
+                ],
+                "stop_reason": "tool_use",
+                "usage": {"input_tokens": 10, "output_tokens": 4},
+            },
+        )
+    )
+    tools = [
+        ToolSpec(name="get_order", description="Get an order", input_schema={"type": "object"})
+    ]
+    response = await _llm().complete(
+        [ChatMsg(role="user", content="where is my order")], tools=tools
+    )
+    assert len(response.tool_calls) == 1
+    assert response.tool_calls[0].name == "get_order"
+    assert response.tool_calls[0].args == {"order_id": "KC-1001"}
+
+
+@respx.mock
+async def test_structured_output_forces_schema_tool() -> None:
+    route = respx.post(f"{BASE_URL}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "msg_3",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_2",
+                        "name": "respond_with_schema",
+                        "input": {"intent": "question"},
+                    }
+                ],
+                "stop_reason": "tool_use",
+                "usage": {"input_tokens": 10, "output_tokens": 4},
+            },
+        )
+    )
+    response = await _llm().complete(
+        [ChatMsg(role="user", content="hi")],
+        response_schema={"type": "object", "properties": {"intent": {"type": "string"}}},
+    )
+    assert response.parsed == {"intent": "question"}
+    sent_body = route.calls.last.request.content
+    assert b"respond_with_schema" in sent_body
+
+
+@respx.mock
+async def test_retries_on_overloaded_then_succeeds() -> None:
+    route = respx.post(f"{BASE_URL}/v1/messages")
+    route.side_effect = [
+        httpx.Response(529, json={"error": {"type": "overloaded_error", "message": "overloaded"}}),
+        httpx.Response(
+            200,
+            json={
+                "id": "msg_4",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        ),
+    ]
+    response = await _llm().complete([ChatMsg(role="user", content="hi")])
+    assert response.text == "ok"
+    assert route.call_count == 2
