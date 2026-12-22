@@ -446,3 +446,26 @@ calls anywhere in this environment), I verify against the prompt's own
 Definition of Done myself, **do not merge** into `integration` (explicit
 user instruction -- this is a bigger decision than the orchestration
 default, given it depends on a real-vs-fake LLM choice), and report back.
+
+### Phase 4 (Agent core) -- complete, on `phase-4-agent-core`, not merged
+
+Built per `prompts/phase-4-agent-core-prompt.md`: `api/app/contracts/`
+(LLM/Guardrails/Handoff/Tracer protocols + defaults + registry +
+FakeLLM), `api/app/llm/` (OpenAICompatibleLLM, AnthropicLLM),
+`api/app/agent/` (policy validator, fact-fetching, ownership fixture,
+LangGraph graph, Postgres checkpointing), `api/app/services/conversations/`
+(`run_turn`), `POST /v1/chat/messages` + `WS /v1/chat/ws` +
+`GET /v1/conversations[...]`, and the chat playground/widget/
+conversations/transcript frontend wiring. Full report delivered to the
+orchestrator separately (not duplicated here); see that session's
+summary for the Definition of Done table, scenario results and open
+questions. Two real bugs found and fixed only by running the actual
+`docker compose down -v && make up && make seed` + a real chat turn (not
+just pytest) -- see `docs/DECISIONS.md` P4-008 and P4-009; this is why
+the prompt's own validate step insists on the real end-to-end check, not
+just the test suite.
+
+Per the explicit user instruction that launched this phase: **not
+merged** into `integration` (a bigger decision than the orchestration
+default, given it depends on a real-vs-fake LLM choice) -- left for the
+user/orchestrator to decide. Branch pushed: `phase-4-agent-core`.
