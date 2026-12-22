@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,10 @@ from app.core.errors import (
     http_exception_handler,
     validation_exception_handler,
 )
+from app.middleware.body_limit import BodySizeLimitMiddleware
+from app.middleware.rate_limit import RateLimitMiddleware
+from app.middleware.request_id import RequestIDLogFilter, RequestIDMiddleware
+from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.routers import (
     admin,
     api_keys,
@@ -31,6 +36,11 @@ from app.routers import (
 )
 
 settings = get_settings()
+
+# Phase 7: attach request_id to every log record project-wide (see
+# app/middleware/request_id.py) -- one filter on the root logger, no
+# per-module logging changes needed.
+logging.getLogger().addFilter(RequestIDLogFilter())
 
 
 @asynccontextmanager
@@ -65,6 +75,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Phase 7 hardening middleware -- see app/middleware/. Starlette's stack
+# wraps in reverse add order, so the last one added here (RequestID) ends
+# up outermost (every response, including a 413/429/500, gets an ID and
+# the security headers; rate limiting and the body-size cap run before
+# CORS/routing so an over-limit or over-budget request never reaches the
+# app at all).
+app.add_middleware(BodySizeLimitMiddleware)
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestIDMiddleware)
 
 # AppError is itself an HTTPException subclass, so it must be registered
 # first/more-specifically -- FastAPI dispatches on the most specific

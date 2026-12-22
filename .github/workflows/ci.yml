@@ -59,6 +59,12 @@ jobs:
       # ever calls a real LLM (see docs/DECISIONS.md and the prompt's own
       # "Guardrails & Fallbacks").
       LLM_PROVIDER: "fake"
+      # Phase 7: see api/.env and docs/DECISIONS.md P7-005 -- the
+      # Redis-backed rate limiter would otherwise bucket every test in
+      # the suite under one shared "unknown" IP (httpx's ASGITransport
+      # sets no real client socket) and start failing unrelated tests
+      # with 429s. test_middleware_rate_limit.py re-enables it directly.
+      RATE_LIMIT_ENABLED: "false"
 
     steps:
       - uses: actions/checkout@v4

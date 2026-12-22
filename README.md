@@ -2,43 +2,91 @@
 
 A multi-tenant AI customer-support agent SaaS. Businesses ("tenants")
 upload policy documents and define tone, permitted actions, refund limits
-and escalation rules in YAML; an AI agent answers their customers with
-citations and calls the tenant's backend APIs under a policy validator.
+and escalation rules in YAML; a guarded LangGraph agent answers their
+customers with citations, calls the tenant's own backend APIs under a
+deterministic policy validator, and hands off to a human the moment it's
+unsure -- deployed behind Caddy with automatic HTTPS, CI-built and
+Trivy-scanned images, nightly backups and automatic rollback on a failed
+release.
 
-**This `integration` branch merges Phases 0-3**: Phase 0 (foundation:
-schema, tenant isolation, auth, API contracts, dev/CI pipeline), Phase 1
-(retrieval: document upload/ingestion, chunking, embeddings, hybrid
-search with reranking, citations), Phase 2 (config + tools: versioned
-YAML tenant config, three mock tenant backend APIs, OpenAPI tool import,
-signed webhooks), and Phase 3 (frontend: the full admin dashboard, handoff
-inbox, chat playground, and an embeddable widget) -- see each phase's
-section below. There is still no agent loop or real LLM calls (Phase 4+);
-the frontend's conversations/handoffs/usage screens and the chat widget
-still run against mocks for that reason (see `docs/COORDINATION.md` for
-exactly which contract fields are still mocked-vs-real and why).
-`docs/ARCHITECTURE.md` has the full scope statement per phase and
-`docs/CONTRACTS.md` the message contracts later phases will use.
+**Live demo:** _not yet deployed -- this is a portfolio project without a
+standing VPS. See "Needs user action to go live" in `docs/DEPLOY.md` for
+the exact commands to stand this up on a domain and replace this line
+with the real link; `docs/DEMO.md` has the full recorded-demo script in
+the meantime._
 
-## Repository layout
+## What it does
 
+- **Multi-tenant by construction, not by convention**: every tenant's
+  rows are invisible to every other tenant at the Postgres row-level-
+  security layer, not just the application layer (`docs/ARCHITECTURE.md`
+  "Tenant isolation model").
+- **Retrieval-grounded answers**: documents are chunked, embedded, and
+  answered with hybrid lexical+vector search, reranking, and page-level
+  citations.
+- **A policy-validated agent, not a free-acting one**: the LLM only ever
+  *proposes* a tool call; a deterministic validator checks the tenant's
+  YAML config, numeric limits, live preconditions and resource ownership
+  before anything actually runs.
+- **PII-safe by default**: customer messages are masked (Presidio +
+  custom India recognizers, Aadhaar/card checksums validated) before they
+  ever reach an LLM prompt, a log line, or a trace span, with an
+  encrypted per-tenant vault behind the placeholders.
+- **Knows when to ask for help**: layered prompt-injection defence, an
+  LLM grounding judge, and a live human handoff inbox (WebSocket both
+  ways) the instant the bot is unsure.
+- **Usage metering and tracing**: a `/v1/usage` rollup and optional
+  Langfuse tracing per turn.
+- **An embeddable widget** (under 5 KB gzipped) plus a full admin
+  dashboard, both typed end-to-end against the same OpenAPI contract.
+- **One-command production deploy**: multi-stage/non-root/healthchecked
+  images, a Caddy-fronted Compose stack, a release pipeline with an SBOM
+  and a Trivy scan per image, and a `deploy.sh` that backs up, migrates,
+  rolling-restarts, health-checks and automatically rolls back.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    customer["Customer\n(web chat / embedded widget)"]
+    admin["Tenant admin\n(dashboard)"]
+
+    subgraph edge["Caddy (HTTPS, prod only)"]
+        direction TB
+    end
+
+    subgraph app["Application"]
+        web["web -- React dashboard"]
+        widget["widget -- embeddable chat"]
+        api["api -- FastAPI\nguard -> route -> retrieve -> plan -> validate -> tool -> respond"]
+        worker["worker -- Celery\ningestion, embeddings, usage rollup"]
+    end
+
+    subgraph data["Data"]
+        pg[("Postgres + pgvector\nRLS forced per tenant")]
+        redis[("Redis\nbroker, cache, rate limits")]
+    end
+
+    tenant_api["Tenant's own backend API\n(3 mock tenants for demos)"]
+    llm["LLM provider\n(OpenAI-compatible / Anthropic / fake)"]
+
+    customer --> edge --> widget
+    admin --> edge --> web
+    web --> api
+    widget --> api
+    api --> worker
+    api --> pg
+    api --> redis
+    worker --> pg
+    worker --> redis
+    api -->|validated tool calls only| tenant_api
+    api --> llm
 ```
-api/            FastAPI app (app/core, app/db, app/models, app/schemas,
-                app/routers, app/services incl. documents/ingestion/retrieval),
-                Alembic migrations, pytest suite
-worker/         Celery app: tenant-context helper, ingestion pipeline
-                (worker/ingestion/), real embedding/reranker models (worker/ml/)
-web/            Vite + React + TypeScript (strict) frontend
-mock-tenants/   Placeholder for Phase 1+ sample tenant fixtures
-seed/docs/      Phase 1 seed policy documents per demo tenant (`make seed` uploads them)
-eval/retrieval/ Phase 1 retrieval evaluation set + harness (`make eval-retrieval`)
-infra/postgres/ Bootstrap SQL: pgvector extension + the two DB roles
-docs/           ARCHITECTURE.md, DECISIONS.md, CONTRACTS.md
-docker-compose.yml, Dockerfile, web/Dockerfile, Makefile, .env.example
-```
 
-## Setup
+Full system design: `docs/ARCHITECTURE.md`. Production topology (Caddy,
+images, volumes, the one-shot migration job): `docs/DEPLOY.md`.
 
-Prerequisites: Docker, `uv` (Python), `pnpm` (Node 22+).
+## Quick start
 
 ```bash
 cp .env.example .env          # adjust PLATFORM_ADMIN_TOKEN etc. if you like
@@ -51,6 +99,46 @@ make seed                     # creates 3 demo tenants, prints each one's admin 
 - `make seed`'s printed admin key (`sd_live_...`) is shown **once** --
   paste it into the web UI's "API key" field, or use it directly:
   `curl -H "Authorization: Bearer <key>" http://localhost:8000/v1/me`
+
+For a production-like deploy (Caddy, HTTPS, non-root images, backups),
+see `docs/DEPLOY.md`; for the demo script and credentials, `docs/DEMO.md`.
+
+## Documentation
+
+| Doc | What's in it |
+|---|---|
+| `docs/ARCHITECTURE.md` | Full system design, per phase |
+| `docs/DECISIONS.md` | Every non-obvious decision made, with reasoning (`D-`/`P1-`.../`P7-` IDs) |
+| `docs/CONTRACTS.md` | Cross-service message contracts (WebSocket, task payloads, webhooks) |
+| `docs/DEPLOY.md` | VPS deploy step by step, env vars, DNS, updates, rollback |
+| `docs/RUNBOOK.md` | Common failures and fixes |
+| `docs/DEMO.md` | 2-minute demo script + credentials |
+
+## Repository layout
+
+```
+api/            FastAPI app (app/core, app/db, app/models, app/schemas,
+                app/routers, app/services incl. documents/ingestion/retrieval,
+                app/middleware -- Phase 7 request IDs/headers/rate limits),
+                Alembic migrations, pytest suite
+worker/         Celery app: tenant-context helper, ingestion pipeline
+                (worker/ingestion/), real embedding/reranker models (worker/ml/)
+web/            Vite + React + TypeScript (strict) frontend
+widget/         Embeddable chat widget (single ~5 KB gzipped script)
+mock-tenants/   Three standalone FastAPI apps simulating demo tenants' own backends
+seed/docs/      Seed policy documents per demo tenant (`make seed` uploads them)
+eval/retrieval/ Retrieval evaluation set + harness (`make eval-retrieval`)
+infra/postgres/ Bootstrap SQL: pgvector extension + the two DB roles
+deploy/         VPS bootstrap, deploy/backup/restore/demo-reset scripts, Caddy
+docs/           ARCHITECTURE.md, DECISIONS.md, CONTRACTS.md, DEPLOY.md, RUNBOOK.md, DEMO.md
+docker-compose.yml, docker-compose.prod.yml, Dockerfile, web/Dockerfile,
+widget/Dockerfile, mock-tenants/Dockerfile, Makefile, .env.example, .env.prod.example
+```
+
+## Setup
+
+Prerequisites: Docker, `uv` (Python), `pnpm` (Node 22+). See "Quick
+start" above for the 3-command dev stack.
 
 For local (non-Docker) development, `api/.env` and `uv sync` at the repo
 root (a uv workspace: `api` + `worker`) set up a venv that runs both

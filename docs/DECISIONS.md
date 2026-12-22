@@ -1375,3 +1375,243 @@ untouched.
 file areas (`eval/agent/`) while still exercising the exact same
 real admin-key-issuance path every operator uses, rather than adding a
 parallel, eval-only tenant-creation code path.
+
+## Phase 7: Deploy and demo readiness
+
+Production-grade images, a Caddy-fronted Compose stack, a release
+pipeline, backups and a one-command VPS deploy. See `docs/DEPLOY.md`
+(the full walkthrough), `docs/RUNBOOK.md` (failures and fixes) and
+`docs/DEMO.md` (the demo script).
+
+## P7-001: Split the single shared `uv` workspace venv into one per image target
+
+**Context**: the root `Dockerfile`'s `base` stage ran one
+`uv sync --frozen` with no `--package` filter after copying both `api/`
+and `worker/`. In a `uv` workspace that syncs *every* member, so the
+`api` image (`FROM base AS api`) silently carried `worker/pyproject.toml`'s
+multi-GB ML-only dependencies (`torch`, `sentence-transformers`) even
+though no file under `api/app/` imports either -- confirmed by building
+the pre-Phase-7 image in this sandbox (10.4GB) and checking its venv.
+`docs/DECISIONS.md` P1-002 already states the *intent* ("Keeps the API's
+Docker image free of multi-GB ML dependencies") but the Dockerfile never
+actually enforced it.
+
+**Decision**: `uv sync --frozen --package supportdesk-api` in the `api`
+stage, `uv sync --frozen --package supportdesk-worker` in the `worker`
+stage (the latter still pulls in `supportdesk-api` as a workspace
+dependency, which is correct -- the worker genuinely needs the shared
+`app` package). Verified by building both and `pip list | grep -i torch`
+inside the resulting `api` image: no match. `api` went from 10.4GB to
+1.29GB; `worker` (which legitimately needs the ML stack) is ~6.8GB,
+dominated by `torch`'s upstream wheel bundling full CUDA/NCCL runtime
+libraries this single-VPS, CPU-only deployment never uses -- see this
+PR's "Open questions / risks" (fixing that needs a `worker/pyproject.toml`/
+`uv.lock` change, outside this phase's file area).
+
+**Reason**: "the API image stays small" is an explicit Definition-of-Done
+line; the previous Dockerfile didn't actually deliver on Phase 1's own
+stated reasoning for keeping ML deps worker-only.
+
+## P7-002: Only Caddy publishes a host port in `docker-compose.prod.yml`
+
+**Context**: the prompt's guardrail is explicit ("Never expose Postgres,
+Redis or worker ports publicly in the prod stack") and the DoD requires
+HTTPS through Caddy for everything.
+
+**Decision**: every service in `docker-compose.prod.yml` except `caddy`
+has no `ports:` section at all; `postgres`/`redis`/`worker`/the mock
+tenant APIs are reachable only from other containers on the default
+Compose network. Caddy reverse-proxies `/`, `/widget.js`
+(+`/widget-*.js`), `/v1/*`+`/health`+`/ready`, and (under the `demo`
+profile) `/demo-tenants/*` -- see `deploy/caddy/Caddyfile`.
+
+**Reason**: the smallest possible host attack surface for a
+single-VPS deploy; nothing but the edge should ever be reachable from
+the internet.
+
+## P7-003: Every production image runs as non-root, including Caddy
+
+**Context**: "Never run containers as root" is a hard guardrail, but
+`web`/`widget` (nginx) and `caddy` both need to either listen on a
+privileged port (80/443) or otherwise assume root by default in their
+upstream images.
+
+**Decision**: `web`/`widget` listen on 8080 (not 80) and run as nginx's
+own built-in `nginx` user (numeric `USER 101`, not the name, for
+hadolint DL3066); `docker-compose.yml`'s dev `web` port mapping was
+updated to `5173:8080` to match (host side unchanged). `deploy/caddy/`
+is a custom image (`FROM caddy:2-alpine`) that grants the `caddy` binary
+the Linux file capability `CAP_NET_BIND_SERVICE` via `setcap`, which
+lets a non-root process bind ports 80/443 without the process itself
+being root -- the same technique `nginx-unprivileged` and others use.
+Every Python image's `appuser`/every nginx/caddy image's built-in user is
+referenced by numeric UID (`USER 10001`/`USER 101`) rather than by name,
+to satisfy hadolint DL3066 ("non-numeric user-id may not be resolvable
+by host system") as well as to actually be non-root.
+
+**Reason**: the guardrail has no carve-out for "but this image usually
+runs as root upstream" -- the fix (unprivileged port + file capability)
+is standard and doesn't weaken anything Caddy needs to do.
+
+## P7-004: Hardening middleware is self-contained (its own env vars, not `Settings`)
+
+**Context**: the file-area rule for this phase is "new files only" under
+`api/app/middleware/`, "plus the one-line registrations" in
+`app/main.py`. Request IDs, security headers, rate limiting and body
+limits all plausibly want configuration knobs.
+
+**Decision**: each middleware module reads its own env vars directly
+(`os.environ.get(...)`) at import time rather than adding fields to
+`app/core/config.py::Settings`. The only imports from outside
+`app/middleware/` are already-public, frozen helpers:
+`app.core.security.hash_api_key` (rate limiting keys by the same hash
+real auth uses -- never a second hashing scheme) and `app.core.redis.get_redis`
+(the one shared Redis client every other cache/broker use already goes
+through).
+
+**Reason**: keeps this phase's diff to `app/main.py` at exactly five
+lines (four `add_middleware` calls + one `logging.Filter` registration)
+and zero lines in any file another phase owns or might still be editing
+in parallel.
+
+## P7-005: The rate limiter is off by default in every test; its own tests turn it back on
+
+**Context**: `RateLimitMiddleware` keys its per-IP bucket on
+`request.client.host`. httpx's `ASGITransport` (every existing test's
+`client` fixture, `api/tests/conftest.py`) never sets a real client
+socket, so every request from every test in the entire suite would
+bucket under the same `"unknown"` IP. Running the full suite with the
+middleware naively enabled turned 133 previously-passing tests into
+429 failures (confirmed by actually running the full suite both ways in
+this sandbox) well before `test_middleware_rate_limit.py` -- which
+exists specifically to test this feature -- ever got to run.
+
+**Decision**: one new autouse fixture in `api/tests/conftest.py`
+(`_rate_limiting_disabled_by_default`) monkeypatches
+`rate_limit._ENABLED = False` for every test; `test_middleware_rate_limit.py`'s
+own autouse fixture monkeypatches it back to `True` (and lowers the
+thresholds) for just its own five tests. `RATE_LIMIT_ENABLED=false` is
+also set in `.github/workflows/ci.yml` and this sandbox's (untracked)
+`api/.env` for defense in depth, though the `conftest.py` fixture alone
+is sufficient and doesn't depend on either.
+
+**Reason**: "if a test fails, fix the cause; never weaken or skip it" --
+the cause here is a real test-infrastructure gap (no real client IP
+under `ASGITransport`), not a bug in the feature itself; disabling by
+default in tests and proving the feature works in its own dedicated,
+explicitly-enabled tests is the fix, not loosening the production
+defaults or deleting coverage.
+
+## P7-006: Caddy's ACME email must be a *global* option, never a per-site `tls <email>` directive
+
+**Context**: local-mode testing (`DOMAIN=localhost`, no real VPS/domain)
+needs Caddy to use its own internal CA instead of attempting ACME, and
+the same `Caddyfile` has to work unmodified for a real public domain too.
+
+**Decision**: `deploy/caddy/Caddyfile` sets `{ email {$ACME_EMAIL} }` as
+a global option block, never a per-site `tls {$ACME_EMAIL}` directive.
+Confirmed by actually running the built Caddy image with
+`DOMAIN=localhost`: a per-site `tls <email>` directive opts that site
+out of Caddy's own automatic public-vs-internal issuer selection and
+unconditionally tries ACME, which fails outright for `localhost`
+("does not qualify for a public certificate"); the global-option form
+preserves Caddy's default behavior (ACME for a real public name,
+internal CA for `localhost`) while still registering the ACME account
+email for the real-domain case.
+
+**Reason**: one Caddyfile, provably correct in both modes, with no
+`if`/templating logic needed -- found only by actually booting the
+container and reading its logs, not by reasoning about Caddy's docs
+alone.
+
+## P7-007: `apk add` in the Caddy image is not version-pinned (hadolint DL3018 suppressed)
+
+**Context**: hadolint's DL3018 wants `apk add <package>=<version>`.
+This sandbox's build network couldn't resolve
+`dl-cdn.alpinelinux.org` (confirmed: `apk add` emitted a DNS-resolution
+warning and still succeeded only because the base image ships a local
+index cache) -- there is no reliable way to query, from here, which
+exact version string the target Alpine release actually has available
+to pin to.
+
+**Decision**: `# hadolint ignore=DL3018` directly above that `RUN`, with
+a comment pointing at this entry. `--no-cache` is kept (avoids trusting
+a stale local index for anything beyond what's already cached).
+
+**Reason**: a pin to a version this environment can't verify is
+reachable would be a guess dressed up as a guarantee; documented,
+deliberate non-pinning is more honest than a fabricated version string.
+
+## P7-008: The web image's API base URL is relative, not an absolute per-domain build arg
+
+**Context**: `web/src/api/client.ts` reads `VITE_API_BASE_URL` at build
+time (Vite bakes it into the static bundle) and falls back to
+`http://localhost:8000` only when the variable is `undefined` -- an
+explicitly-set empty string is used as-is. The release pipeline
+(`.github/workflows/release.yml`) builds and pushes one `web` image per
+tag, shared by every deploy of that tag regardless of domain.
+
+**Decision**: both `docker-compose.prod.yml` and `release.yml` build
+`web` with `VITE_API_BASE_URL=""`. Because Caddy serves the dashboard at
+`/` and the API at `/v1/*`+`/health`+`/ready` from the *same* origin
+(`docs/DEPLOY.md`'s topology), `openapi-fetch`'s `baseUrl: ""` resolves
+every call to a same-origin relative path (`fetch("/v1/...")`) -- correct
+for any domain, with no rebuild needed per deploy.
+
+**Reason**: one released `web` image works unmodified for a VPS deploy,
+a Railway/Render deploy, or local mode, instead of baking in
+`localhost` (wrong in production) or a specific domain (wrong for
+anyone else's domain) at release-build time.
+
+## P7-009: `restore.sh` creates the `vector` extension explicitly, before `pg_restore`
+
+**Context**: found by actually running a full backup -> restore round
+trip against the real `docker-compose.prod.yml` stack into a scratch
+database (this PR's own "Validate locally" step, not a hypothetical).
+`pg_restore` failed outright: `permission denied to create extension
+"vector"`, cascading into every `chunks`-table object ("relation
+`chunks` does not exist" for every index/constraint/grant that follows
+it in the dump).
+
+**Decision**: root cause was `pg_restore --role=supportdesk_owner`,
+which runs *every* restored statement as that less-privileged role, not
+just object ownership as the flag name suggests -- including the dump's
+own `CREATE EXTENSION vector` statement, which only a superuser can run.
+Fixed by running `CREATE EXTENSION IF NOT EXISTS vector;` explicitly, as
+the superuser, right after `createdb` and before `pg_restore`, and
+dropping `--role=` entirely (kept `--no-owner`, which is sufficient and
+doesn't have this side effect).
+
+**Reason**: "if a test fails, fix the cause" applies just as much to a
+manual validation script as to an automated test -- this would have
+silently produced a useless, data-free "restored" database on a real
+incident.
+
+## Open risk (not fixed, outside this phase's file area): Postgres role passwords are hardcoded in `infra/postgres/init.sql`
+
+**Context**: found while setting real, unique `POSTGRES_OWNER_PASSWORD`/
+`POSTGRES_APP_PASSWORD` values in a test `.env.prod` for local-mode
+validation -- `migrate`/`api`/`worker` all failed with "password
+authentication failed", because `infra/postgres/init.sql` (Phase 0,
+outside this phase's file area) creates `supportdesk_owner`/
+`supportdesk_app` with the literal, hardcoded passwords `'supportdesk_owner'`/
+`'supportdesk_app'`, never reading `POSTGRES_OWNER_PASSWORD`/
+`POSTGRES_APP_PASSWORD` from the environment at all -- despite
+`.env.prod.example`/`docker-compose.prod.yml` both appearing to make
+them configurable (they only change the connection string the app
+*uses*, not the actual role password Postgres enforces).
+
+**Not fixed here**: `infra/postgres/init.sql` is Phase 0's file. This
+phase's own local-mode validation works around it by setting
+`POSTGRES_OWNER_PASSWORD=supportdesk_owner`/`POSTGRES_APP_PASSWORD=supportdesk_app`
+in `.env.prod` to match the hardcoded values -- **a real deploy must do
+the same** (those two specific values aren't actually changeable without
+editing `init.sql`), which is a real gap for a production deployment,
+since the password is then a public constant visible in this repo's own
+source. Flagged in this PR's "Open questions / risks" for Phase 0's
+owners; `.env.prod.example`'s comments for these two variables should
+be read with this caveat until it's fixed upstream.
+
+**Reason**: per the prompt's own guardrail ("if the app needs a change
+to deploy, describe it in the PR for the owning phase"), not a file this
+phase may edit.

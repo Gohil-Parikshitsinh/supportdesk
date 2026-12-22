@@ -568,3 +568,86 @@ is not wired into that call site.
   reused for both as Phase 4's `DbHandoffService` did), `handoffs.claimed_at`;
   new `vault_entries` table (RLS, same `tenant_isolation` policy as every
   other tenant-owned table).
+
+## Phase 7: Deploy and demo readiness
+
+Production-grade images, a Caddy-fronted Compose stack, app-hardening
+middleware, a release pipeline, backups and a one-command VPS deploy --
+no application behavior changed beyond the new middleware. See
+`docs/DEPLOY.md` for the full walkthrough and `docs/DECISIONS.md`'s
+"Phase 7" section (P7-001 onward) for every non-obvious choice.
+
+### Production topology
+
+```
+Internet
+   │ HTTPS (443) + HTTP->HTTPS redirect (80)
+   ▼
+Caddy (only published service -- non-root, CAP_NET_BIND_SERVICE)
+   ├─ /                      -> web     (static React app, nginx, :8080)
+   ├─ /widget.js, /widget-*.js -> widget (static widget.js, nginx, :8080)
+   ├─ /v1/*, /health, /ready -> api      (FastAPI/uvicorn, :8000)
+   └─ /demo-tenants/*        -> kapda-co-mock / carefirst-clinic-mock /
+                                 quicklend-mock   (profile: demo)
+
+api, worker  -> postgres (pgvector, RLS) + redis       -- never published
+migrate      -> one-shot `alembic upgrade head`, runs once before api/worker start
+langfuse(+its own postgres) -- optional, profile: tracing, not yet routed by Caddy
+```
+
+Every service except `caddy` has no `ports:` section in
+`docker-compose.prod.yml` at all (P7-002). Migrations never run from
+`api`/`worker`'s own container start in production
+(`MIGRATE_ON_START=false`, gated in `api/docker-entrypoint.sh`) -- only
+from the dedicated `migrate` job, exactly once per deploy.
+
+### Images
+
+Root `Dockerfile` (api/worker, multi-stage) now syncs each target's own
+`uv` workspace member separately (`--package supportdesk-api` /
+`--package supportdesk-worker`) instead of one shared venv for both, so
+the `api` image no longer carries worker-only ML dependencies it never
+imports (P7-001). `web`/`widget/Dockerfile` (the latter new this phase)
+build their Vite bundle and serve it via nginx on an unprivileged port;
+`mock-tenants/Dockerfile` and the new `deploy/caddy/Dockerfile` round out
+the set. Every image: multi-stage where it matters, non-root (numeric
+UID), an intrinsic `HEALTHCHECK`, and
+`org.opencontainers.image.{version,revision,source}` labels.
+
+### App hardening (`api/app/middleware/`, new package)
+
+Four self-contained ASGI middlewares (P7-004), registered in
+`app/main.py` with four `add_middleware` calls plus one
+`logging.Filter`, touching no existing route/service/model:
+
+- `request_id.py`: assigns/echoes `X-Request-ID`; exposes it to every
+  log line via a contextvar + `logging.Filter`.
+- `security_headers.py`: `X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` on
+  every response, including error responses.
+- `rate_limit.py`: Redis-backed, per-API-key (hashed) and per-IP,
+  fixed-window counters for `/v1/chat/*` and `/v1/admin`+`/v1/api-keys`
+  -- 429 + `Retry-After` over budget. Disabled by default in every test
+  (P7-005) since httpx's `ASGITransport` never sets a real client
+  socket; re-enabled directly by its own tests.
+- `body_limit.py`: a `Content-Length` fast path plus a streaming cap (a
+  missing/lying header doesn't help) -> 413, with `/v1/documents` (file
+  upload) given a much larger budget than the rest of the JSON API.
+
+### Release pipeline
+
+`.github/workflows/release.yml`: on a `v*` tag, builds all 8 production
+images, pushes each to `ghcr.io` tagged with both the exact tag and the
+git SHA, generates an SPDX SBOM per image, scans each with Trivy (fails
+on a CRITICAL finding), and publishes a GitHub Release with an
+auto-generated changelog and every SBOM attached.
+
+### Deploy and ops (`deploy/`)
+
+`bootstrap-vps.sh` (one-time VPS setup), `deploy.sh` (pulls a tag, backs
+up, migrates, rolling-restarts, health-checks `/ready`, automatically
+rolls back to the last successfully deployed tag on failure --
+`deploy/.last-deployed-tag`, never committed), `backup.sh`/`restore.sh`
+(nightly `pg_dump`, 7-day retention, restore into a named database),
+`demo-reset.sh` (truncates all tenant data and reseeds the three demo
+tenants -- refuses to run without an explicit confirmation env var).

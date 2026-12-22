@@ -31,6 +31,20 @@ FROM mirror.gcr.io/library/nginx:alpine AS web
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
+# Phase 7: run as the image's built-in non-root `nginx` user -- its
+# cache/log dirs and pid file are root-owned by default, so re-chown
+# them and pre-create the pid file as that user first -- see
+# docs/DECISIONS.md P7-003.
+RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/conf.d /var/cache/nginx /var/log/nginx \
+    && touch /var/run/nginx.pid && chown nginx:nginx /var/run/nginx.pid
+USER 101
+EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-    CMD wget -q -O- http://localhost/ || exit 1
+    CMD ["wget", "-q", "-O-", "http://localhost:8080/"]
+
+ARG GIT_SHA=unknown
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="supportdesk-web" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/Gohil-Parikshitsinh/supportdesk"

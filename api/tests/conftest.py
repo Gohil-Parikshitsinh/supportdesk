@@ -99,6 +99,23 @@ async def _warm_checkpointer_schema_before_suite() -> None:
     await ensure_checkpointer_schema()
 
 
+@pytest.fixture(autouse=True)
+def _rate_limiting_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phase 7's rate limiter (app/middleware/rate_limit.py) buckets by
+    request.client.host, which httpx's ASGITransport (every test's
+    `client` fixture below) never sets -- every test in the whole suite
+    would otherwise share one "unknown" IP bucket and start 429-ing each
+    other well before any test reaches a per-test request budget. Off by
+    default here (independent of whatever RATE_LIMIT_ENABLED happens to
+    be in a given contributor's un-tracked api/.env); only
+    test_middleware_rate_limit.py turns it back on, directly, to test it
+    -- see docs/DECISIONS.md P7-005.
+    """
+    from app.middleware import rate_limit
+
+    monkeypatch.setattr(rate_limit, "_ENABLED", False)
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _clean_database() -> AsyncGenerator[None, None]:
     """Truncates every tenant table before each test.
