@@ -145,3 +145,57 @@ table returns zero rows (the fail-closed default).
 - No real Celery tasks — only the app skeleton, broker wiring, and the
   `with_tenant_context` helper, proven with a trivial `ping` task.
 - No built frontend screens beyond the health/me smoke-test page.
+
+## Phase 2: Config + tools (plan)
+
+Builds on Phase 0's schema/auth/RLS foundation. Scope: versioned YAML
+tenant configuration, three mock tenant backend APIs, OpenAPI-based tool
+import with encrypted secrets, a tool HTTP client, and signed webhooks
+with retries. No agent/LLM/policy-validator code is added here (Phase 4)
+-- `call_tool` makes no policy decisions itself.
+
+- **Config** (`app/services/config/`): `schema.py` defines the strict
+  (`extra="forbid"`) Pydantic model for the tenant YAML. `validator.py`
+  parses with `ruamel.yaml` (so line numbers survive for error reporting)
+  and cross-checks `actions` keys against known tool names (warning, not
+  error, if a tool doesn't exist yet -- tools may import after config).
+  `service.py` implements validate/create/activate/rollback and
+  `get_active_config`, Redis-cached (`app/core/redis.py`) and invalidated
+  on activate. Router: `app/routers/config.py`.
+- **Tools** (`app/services/tools/`): `openapi_import.py` parses an
+  OpenAPI 3.0/3.1 doc (JSON/YAML text or URL, with an SSRF guard on the
+  URL path), resolves local `$ref`s, and turns each operation into a
+  `tools` row; unmappable operations (multipart, root `oneOf`, etc.) are
+  skipped with a reason instead of failing the whole import. Each
+  generated input_schema property carries an `x-supportdesk-in` marker
+  (`path`/`query`/`body`) so `client.py`'s `call_tool` can route args
+  into the right part of the HTTP request without re-deriving it from
+  the original spec. Secrets: a new `tenant_secrets` table stores
+  Fernet-encrypted values (key `SECRETS_KEY` from env); `tools.secret_ref`
+  points at a row by id. Router: `app/routers/tools.py`.
+- **Webhooks** (`app/services/webhooks/`): `signing.py` implements the
+  `X-SupportDesk-Signature: t=<unix>,v1=<hmac>` scheme (constant-time
+  verify). `service.py` is CRUD plus `emit_event`, which fans a tenant
+  event out to every enabled, subscribed `webhook_endpoints` row as a
+  `webhook_deliveries` row and enqueues the (now implemented)
+  `deliver_webhook` Celery task (`worker/worker/webhook_tasks.py`), which
+  self-schedules retries (~1m/5m/30m/2h/6h, 6 attempts max) instead of
+  using Celery's built-in retry, so each attempt's own backoff timing is
+  explicit and testable. Router: `app/routers/webhooks.py`.
+- **Mock tenant APIs** (`mock-tenants/<tenant>/`): one small FastAPI app
+  per tenant (kapda-co, carefirst-clinic, quicklend), each with seeded
+  in-memory fake data, Bearer-token auth, `Idempotency-Key` support on
+  POSTs, and `POST /webhooks/supportdesk` that verifies the signature
+  above and rejects stale timestamps. Each gets its own Compose service
+  (ports 9001-9003) and Dockerfile.
+- **New migration**: `tenant_secrets` (id, tenant_id, kind, ciphertext,
+  last_four, created_at/updated_at), RLS-protected like every other
+  tenant table. A second migration adds `tools.source_url` (nullable) so
+  re-import can tell which existing tools came from the same OpenAPI
+  spec, to compute the "removed" set without deleting rows (removed
+  tools are disabled, not dropped, to preserve their audit trail/secret).
+- **Seeds**: `seed/configs/{kapda-co,carefirst-clinic,quicklend}.yaml`
+  plus an extended `api/scripts/seed.py` that imports each mock API's
+  spec, enables+configures the relevant tool's secret, uploads+activates
+  the tenant's config, and registers a webhook endpoint pointing at that
+  mock API.
