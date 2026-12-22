@@ -951,3 +951,27 @@ all matching the subagent's report exactly.
 **Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
 needed. PR #3 is last in the fixed merge order (5 -> 6 -> 7 -> UI) --
 held until Phase 7 merges.
+
+## Merging Phase 7 (now that Phase 6 is merged)
+
+PR #2 became non-mergeable ("dirty") after Phase 6 merged, since both
+touched `.gitignore` and `docs/DECISIONS.md` (pure append conflicts --
+both phases appended their own section at the same point in the file,
+no overlapping edits). Resolved in the `phase-7-deploy` worktree by
+merging `origin/integration` in: `.gitignore` keeps both phases' ignore
+entries; `docs/DECISIONS.md` keeps both phases' sections in full,
+reordered to ascending phase order (Phase 6 before Phase 7) for
+readability -- confirmed via a line-level diff that this was a clean
+non-overlapping append on both sides, nothing dropped either direction.
+`api/app/main.py`/`api/tests/conftest.py` auto-merged cleanly (Phase 6's
+router registration + `eval_runs` truncation line, Phase 7's middleware
+registrations -- independently reviewed, both additive, no conflict).
+
+Re-verified the merge result from scratch (new containers, fresh DB):
+single clean migration head through `e5c5d9561841`; ruff/mypy clean (130
+source files); **320 passed** = 306 (Phase 6 baseline) + 14 (Phase 7's
+own middleware tests) -- arithmetic matches exactly. Pushed the resolved
+merge commit to `phase-7-deploy` (`c4a02c3`); PR #2 is now cleanly
+mergeable.
+
+**Merging PR #2 into `integration` with `--no-ff`.**
