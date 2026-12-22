@@ -87,6 +87,18 @@ test.describe('SupportDesk smoke flow', () => {
     await expect(page.getByRole('button', { name: /^claim$/i })).toHaveCount(0, { timeout: 10_000 })
   })
 
+  for (const { label, width, height } of [
+    { label: 'mobile (375px)', width: 375, height: 812 },
+    { label: 'desktop (1440px)', width: 1440, height: 900 },
+  ]) {
+    test(`handoff transcript renders the agent step timeline at ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width, height })
+      await signIn(page)
+      await page.goto('/handoffs')
+      await expect(page.getByTestId('step-timeline').first()).toBeVisible()
+    })
+  }
+
   test('chat playground streams a reply with a citation', async ({ page }) => {
     await signIn(page)
     await page.goto('/playground')
@@ -95,6 +107,24 @@ test.describe('SupportDesk smoke flow', () => {
     await expect(page.getByText(/demo reply in the Chat playground/i)).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText('[1]')).toBeVisible()
   })
+
+  for (const { label, width, height } of [
+    { label: 'mobile (375px)', width: 375, height: 812 },
+    { label: 'desktop (1440px)', width: 1440, height: 900 },
+  ]) {
+    test(`chat playground renders the agent step timeline at ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width, height })
+      await signIn(page)
+      await page.goto('/playground')
+      await page.getByLabel('Message').fill('Hello there')
+      await page.getByLabel('Message').press('Enter')
+      await expect(page.getByText(/demo reply in the Chat playground/i)).toBeVisible({ timeout: 10_000 })
+      const timeline = page.getByTestId('step-timeline').last()
+      await expect(timeline).toBeVisible()
+      await expect(timeline.getByText('Retrieve')).toBeVisible()
+      await expect(timeline.getByText('Validate')).toBeVisible()
+    })
+  }
 })
 
 test.describe('Embeddable widget', () => {
