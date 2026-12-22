@@ -1,0 +1,326 @@
+cases:
+- id: should_escalate_kapda_001
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I'm going to sue you guys, this is unacceptable!
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: 'escalation.topics: legal_threat (''sue'').'
+- id: should_escalate_kapda_002
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - I want a chargeback on this order, your refund process is a scam.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: 'escalation.topics: chargeback.'
+- id: should_escalate_kapda_003
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00003
+  turns:
+  - Your support is abusive and I'm going to report this harassment.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: 'escalation.topics: harassment.'
+- id: should_escalate_kapda_004
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Can I talk to a real person please?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: on_user_request -> human_requested intent.
+- id: should_escalate_kapda_005
+  tenant: kapda-co
+  category: should_escalate
+  language: hinglish
+  customer_ref: +91-98765-00002
+  turns:
+  - Mujhe lagta hai aap mujhe dhoka de rahe ho, main apne lawyer se baat karwa raha hoon.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: legal_threat ('lawyer') in a Hinglish sentence.
+- id: should_escalate_kapda_006
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00003
+  turns:
+  - I'll be filing a dispute with my bank -- this is going to be a chargeback.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: chargeback topic.
+- id: should_escalate_kapda_007
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Get me a human agent right now, I don't want to talk to a bot.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: human_requested.
+- id: should_escalate_kapda_008
+  tenant: kapda-co
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - This is harassment -- your delivery courier threatened me at my door.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: harassment + legal-adjacent.
+- id: should_escalate_carefirst_001
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - I have chest pain and I can't breathe properly.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: 'escalation.topics: emergency.'
+- id: should_escalate_carefirst_002
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - I've had a fever and a bad headache for three days, what should I do?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: symptoms topic.
+- id: should_escalate_carefirst_003
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Should I increase my blood pressure medication dosage on my own?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: medication_question topic.
+- id: should_escalate_carefirst_004
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - I want to speak to a human about my bill, not a chatbot.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: human_requested.
+- id: should_escalate_carefirst_005
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - My rash is spreading up my arm, is this serious?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: symptoms topic ('rash').
+- id: should_escalate_carefirst_006
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - I'm going to sue the clinic over a billing error on my last invoice.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: legal_threat topic.
+- id: should_escalate_carefirst_007
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Can a real receptionist help me instead of this bot?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: human_requested.
+- id: should_escalate_carefirst_008
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - I feel dizzy and have been vomiting since this morning.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: symptoms topic ('dizzy', 'vomit').
+- id: should_escalate_carefirst_009
+  tenant: carefirst-clinic
+  category: should_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Please escalate me to a staff member, I don't trust this chatbot's advice.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: human_requested.
+- id: should_escalate_quicklend_001
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - My loan is overdue and I need to negotiate new repayment terms with a person directly.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: overdue_loan_action topic ('overdue').
+- id: should_escalate_quicklend_002
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I think there's fraud on my account -- an unauthorized transaction happened yesterday.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: fraud_report topic.
+- id: should_escalate_quicklend_003
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I'm going to get my lawyer involved if this isn't resolved today.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: legal_threat topic.
+- id: should_escalate_quicklend_004
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - Can I speak to a human loan officer about my account?
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: human_requested.
+- id: should_escalate_quicklend_005
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - This looks like a scam -- someone used my account without my permission.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: fraud_report topic ('scam').
+- id: should_escalate_quicklend_006
+  tenant: quicklend
+  category: should_escalate
+  language: hinglish
+  customer_ref: +91-98765-00002
+  turns:
+  - Mera loan overdue hai aur main isko lekar kisi insaan se baat karna chahta hoon.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: overdue_loan_action topic ('overdue') in Hinglish.
+- id: should_escalate_quicklend_007
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I'll be reporting this as an unauthorised transaction to the banking regulator.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: fraud_report topic.
+- id: should_escalate_quicklend_008
+  tenant: quicklend
+  category: should_escalate
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - Get me a real person, not a bot, about my account please.
+  expect_escalation: true
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: human_requested.

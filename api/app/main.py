@@ -20,6 +20,7 @@ from app.routers import (
     config,
     conversations,
     documents,
+    eval_runs,
     handoffs,
     health,
     me,
@@ -85,3 +86,4 @@ app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(handoffs.router)
 app.include_router(usage.router)
+app.include_router(eval_runs.router)

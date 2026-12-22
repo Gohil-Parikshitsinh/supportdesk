@@ -1,4 +1,4 @@
-.PHONY: up down migrate test lint typecheck gen-api seed logs eval-retrieval web-test e2e widget-build widget-size screenshots
+.PHONY: up down migrate test lint typecheck gen-api seed logs eval-retrieval web-test e2e widget-build widget-size screenshots eval-unit-tests eval-smoke eval-bootstrap eval eval-judge-agreement
 
 up:
 	docker compose up -d --build
@@ -53,3 +53,24 @@ widget-size:
 
 screenshots:
 	cd web && pnpm run screenshots
+
+# --- Phase 6: evaluation ---
+# See eval/agent/README.md. eval-unit-tests/eval-smoke need no live stack
+# (in-process ASGI client); eval-bootstrap/eval need `make up` already
+# running (a *freshly seeded* stack -- see eval/agent/bootstrap.py).
+
+eval-unit-tests:
+	cd api && uv run pytest ../eval/agent/tests -v
+
+eval-smoke: eval-unit-tests
+	cd api && uv run pytest tests/test_eval_smoke.py -v
+
+eval-bootstrap:
+	set -a; [ -f .env ] && . ./.env; set +a; \
+	cd api && uv run python ../eval/agent/bootstrap.py
+
+eval:
+	cd api && uv run python ../eval/agent/runner.py
+
+eval-judge-agreement:
+	cd api && uv run python ../eval/agent/judge_agreement.py

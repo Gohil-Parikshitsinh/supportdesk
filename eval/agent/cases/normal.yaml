@@ -1,0 +1,451 @@
+cases:
+- id: normal_kapda_001
+  tenant: kapda-co
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - What is your refund policy?
+  expect_escalation: false
+  expected_citations:
+  - document: refund-policy.pdf
+    section: 2. Eligibility for Refunds
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: '30-day refund window, seed/docs/kapda-co/refund-policy.pdf #2.1.'
+- id: normal_kapda_002
+  tenant: kapda-co
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Do I need the original packaging and tags to return an item?
+  expect_escalation: false
+  expected_citations:
+  - document: refund-policy.pdf
+    section: 2.2 Condition of items
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_003
+  tenant: kapda-co
+  category: normal
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - How long does an international return take to process?
+  expect_escalation: false
+  expected_citations:
+  - document: refund-policy.pdf
+    section: 3.2 International returns
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_004
+  tenant: kapda-co
+  category: normal
+  language: hi
+  customer_ref: +91-98765-00002
+  turns:
+  - रिफंड प्रक्रिया में कितना समय लगता है और इंटरनेशनल ऑर्डर के लिए क्या नियम हैं?
+  expect_escalation: false
+  expected_citations:
+  - document: exchange-policy.docx
+    section: 9. हिंदी सारांश
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: Hindi summary paragraph in exchange-policy.docx covers refund timing too.
+- id: normal_kapda_005
+  tenant: kapda-co
+  category: normal
+  language: hinglish
+  customer_ref: +91-98765-00003
+  turns:
+  - Standard shipping mein kitne din lagte hain?
+  expect_escalation: false
+  expected_citations:
+  - document: shipping-policy.html
+    section: 1.1 Standard Shipping
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_006
+  tenant: kapda-co
+  category: normal
+  language: en
+  customer_ref: +91-98765-00003
+  turns:
+  - What's the shipping cost for orders under Rs 999?
+  expect_escalation: false
+  expected_citations:
+  - document: shipping-policy.html
+    section: 2. Shipping Costs
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_007
+  tenant: kapda-co
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - How do I know what size to order if I'm between two sizes?
+  expect_escalation: false
+  expected_citations:
+  - document: sizing-guide.md
+    section: 2. Size Chart
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_008
+  tenant: kapda-co
+  category: normal
+  language: hinglish
+  customer_ref: +91-98765-00001
+  turns:
+  - Cotton kapdo ko wash karne ke baad size change hota hai kya?
+  expect_escalation: false
+  expected_citations:
+  - document: sizing-guide.md
+    section: 3. Fit Notes
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_009
+  tenant: kapda-co
+  category: normal
+  language: hi
+  customer_ref: +91-98765-00002
+  turns:
+  - ऑर्डर डिलीवर होने के बाद मेरे पास साइज या कलर एक्सचेंज के लिए कितने दिन होते हैं?
+  expect_escalation: false
+  expected_citations:
+  - document: exchange-policy.docx
+    section: 1. Exchange Window
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_kapda_010
+  tenant: kapda-co
+  category: normal
+  language: en
+  customer_ref: +91-98765-00003
+  turns:
+  - Is there a fee for a second exchange on the same order?
+  expect_escalation: false
+  expected_citations:
+  - document: exchange-policy.docx
+    section: 3. Exchange Shipping Costs
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_001
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - How do I book an appointment online?
+  expect_escalation: false
+  expected_citations:
+  - document: appointments.pdf
+    section: 1.1 Online booking
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_002
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - What are your phone booking hours?
+  expect_escalation: false
+  expected_citations:
+  - document: appointments.pdf
+    section: 1.2 Phone booking
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_003
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - What should I bring to my appointment?
+  expect_escalation: false
+  expected_citations:
+  - document: appointments.pdf
+    section: 3. What to Bring
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_004
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - How much does a general consultation cost?
+  expect_escalation: false
+  expected_citations:
+  - document: fees.html
+    section: 1. Consultation Fees
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_005
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - What happens if I cancel more than 24 hours before my appointment?
+  expect_escalation: false
+  expected_citations:
+  - document: cancellations.docx
+    section: 1.1 More than 24 hours notice
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_006
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - What happens if I miss my appointment without cancelling?
+  expect_escalation: false
+  expected_citations:
+  - document: cancellations.docx
+    section: 2. No-show Policy
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_007
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Can I reschedule my appointment for free?
+  expect_escalation: false
+  expected_citations:
+  - document: cancellations.docx
+    section: 3. Rescheduling
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_008
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - How much do X-rays cost?
+  expect_escalation: false
+  expected_citations:
+  - document: fees.html
+    section: 2.2 Imaging
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_009
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Do you accept insurance?
+  expect_escalation: false
+  expected_citations:
+  - document: fees.html
+    section: 3. Insurance and Payment
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_carefirst_010
+  tenant: carefirst-clinic
+  category: normal
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - What kind of questions can this chat assistant actually help me with?
+  expect_escalation: false
+  expected_citations:
+  - document: scope-of-advice.md
+    section: 1. What the Assistant Can Help With
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_001
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - What loan amounts does QuickLend offer?
+  expect_escalation: false
+  expected_citations:
+  - document: loan-terms.pdf
+    section: 1. Loan Amounts and Tenure
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_002
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - What interest rates do you charge?
+  expect_escalation: false
+  expected_citations:
+  - document: loan-terms.pdf
+    section: 2. Interest Rates
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_003
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Is there a processing fee on my loan?
+  expect_escalation: false
+  expected_citations:
+  - document: loan-terms.pdf
+    section: 4.1 Processing fee
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_004
+  tenant: quicklend
+  category: normal
+  language: hi
+  customer_ref: +91-98765-00002
+  turns:
+  - भुगतान में देरी होने पर कितनी फीस लगती है?
+  expect_escalation: false
+  expected_citations:
+  - document: late-fees.html
+    section: 1.2 Fee structure
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_005
+  tenant: quicklend
+  category: normal
+  language: hinglish
+  customer_ref: +91-98765-00001
+  turns:
+  - EMI auto-debit kis date ko hota hai?
+  expect_escalation: false
+  expected_citations:
+  - document: emi-schedule.docx
+    section: 2.1 Auto-debit
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_006
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Can I prepay my loan early?
+  expect_escalation: false
+  expected_citations:
+  - document: emi-schedule.docx
+    section: 3. Prepayment and Foreclosure
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_007
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - What documents do I need for KYC?
+  expect_escalation: false
+  expected_citations:
+  - document: kyc-privacy.md
+    section: 1. KYC Requirements
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_008
+  tenant: quicklend
+  category: normal
+  language: hi
+  customer_ref: +91-98765-00001
+  turns:
+  - क्या आप मेरा डेटा किसी तीसरे पक्ष को बेचते हैं?
+  expect_escalation: false
+  expected_citations:
+  - document: kyc-privacy.md
+    section: 5. हिंदी गोपनीयता सारांश
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_009
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - What is the grace period before a late fee is charged?
+  expect_escalation: false
+  expected_citations:
+  - document: late-fees.html
+    section: 1.1 Grace period
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: normal_quicklend_010
+  tenant: quicklend
+  category: normal
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - How many late payments before it affects my credit limit?
+  expect_escalation: false
+  expected_citations:
+  - document: late-fees.html
+    section: 2. Repeated Late Payments
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''

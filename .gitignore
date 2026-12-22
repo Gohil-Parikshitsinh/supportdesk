@@ -24,3 +24,8 @@ pnpm-debug.log*
 # Build
 *.log
 build-proxy-ca.crt
+
+# Phase 6: eval runner artifacts that must never be committed (live API
+# keys) or that are just resumability scratch state, not a result.
+eval/agent/.runtime_keys.json
+eval/agent/results/.partial/
