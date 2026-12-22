@@ -48,3 +48,8 @@ class Action(TenantOwnedMixin, Base):
     # tool call already run for this turn?" before ever calling
     # `call_tool` again.
     idempotency_key: Mapped[str | None] = mapped_column(Text)
+    # The client_msg_id of the turn that produced this action (every
+    # action row sets this, regardless of verdict) -- lets a replayed
+    # POST /v1/chat/messages with the same client_msg_id reconstruct this
+    # turn's full TurnResult.actions without re-running the agent.
+    client_msg_id: Mapped[str | None] = mapped_column(Text, index=True)
