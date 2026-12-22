@@ -1,6 +1,6 @@
 /**
- * Minimal mirror of the WebSocket chat contract from
- * api/app/schemas/contracts.py / web/src/api/pending.ts. Duplicated
+ * Minimal mirror of the real WebSocket chat contract
+ * (api/app/agent/ws_messages.py / web/src/api/pending.ts). Duplicated
  * rather than imported: the widget is a standalone zero-dependency
  * package (see docs/DECISIONS.md P3-008) and must not pull in anything
  * from web/.
@@ -8,58 +8,100 @@
 export interface Citation {
   chunk_id: string
   document_id: string
-  section: string | null
-  page: number | null
-  citation_label: string
+  label: string
 }
+
+export type Verdict = 'allow' | 'deny' | 'escalate'
 
 export interface ActionCall {
-  id: string
   tool_name: string
-  verdict: 'allow' | 'deny' | 'escalate'
+  args: Record<string, unknown>
+  verdict: Verdict
   reason: string
+  result_summary: string | null
+  executed: boolean
 }
 
-export interface WSClientMessage {
-  type: 'client_message'
-  conversation_id: string
-  content: string
+export type AgentStep =
+  | 'guard' | 'route' | 'retrieve' | 'plan' | 'validate' | 'tool' | 'respond' | 'handoff'
+
+export interface AgentEvent {
+  step: AgentStep
+  status: 'started' | 'done' | 'failed'
+  detail: Record<string, unknown>
+  ts: string
 }
 
-export interface WSAgentToken {
-  type: 'agent_token'
-  conversation_id: string
-  token: string
-}
-
-export interface WSAgentMessage {
-  type: 'agent_message'
+export interface TurnResult {
   conversation_id: string
   message_id: string
-  content: string
+  text: string
   citations: Citation[]
   actions: ActionCall[]
+  handed_off: boolean
+  handoff_reason: string | null
+  confidence: number
+  grounding_score: number | null
+  steps: AgentEvent[]
+  trace_url: string | null
 }
 
-export interface WSHandoff {
-  type: 'handoff'
-  conversation_id: string
+export interface WSUserMessage {
+  type: 'user.message'
+  text: string
+  client_msg_id: string
+}
+
+export interface WSAgentStep {
+  type: 'agent.step'
+  event: AgentEvent
+}
+
+export interface WSMessageDelta {
+  type: 'message.delta'
+  text: string
+}
+
+export interface WSMessageFinal {
+  type: 'message.final'
+  result: TurnResult
+}
+
+export interface WSHandoffStarted {
+  type: 'handoff.started'
   reason: string
-  confidence: number
+}
+
+export interface WSHumanMessage {
+  type: 'human.message'
+  text: string
+  agent_name: string
+}
+
+export interface WSHandoffEnded {
+  type: 'handoff.ended'
 }
 
 export interface WSError {
   type: 'error'
-  conversation_id: string | null
   code: string
   message: string
 }
 
-export type WSMessage = WSClientMessage | WSAgentToken | WSAgentMessage | WSHandoff | WSError
+export type ServerWSMessage =
+  | WSAgentStep
+  | WSMessageDelta
+  | WSMessageFinal
+  | WSHandoffStarted
+  | WSHumanMessage
+  | WSHandoffEnded
+  | WSError
+
+export type WSMessage = WSUserMessage | ServerWSMessage
 
 export interface ChatMessage {
   id: string
-  role: 'customer' | 'bot'
+  role: 'user' | 'assistant'
   content: string
   citations: Citation[]
 }

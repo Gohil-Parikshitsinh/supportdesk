@@ -37,7 +37,7 @@ export const usageHandlers = [
 
     const state = getTenantState(resolved.tenant.slug)
     const recent_escalations = state.conversations
-      .filter((c) => c.status === 'escalated')
+      .filter((c) => c.status === 'handoff')
       .map(({ messages: _messages, ...summary }) => summary)
 
     return HttpResponse.json({

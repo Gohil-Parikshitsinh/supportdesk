@@ -90,6 +90,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chat/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Chat Message */
+        post: operations["post_chat_message_v1_chat_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/config": {
         parameters: {
             query?: never;
@@ -173,6 +190,40 @@ export interface paths {
         put?: never;
         /** Activate Config Version Endpoint */
         post: operations["activate_config_version_endpoint_v1_config_versions__version__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Conversations */
+        get: operations["list_conversations_v1_conversations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Conversation */
+        get: operations["get_conversation_v1_conversations__conversation_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -397,6 +448,77 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActionOut */
+        ActionOut: {
+            /** Args */
+            args: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Executed At */
+            executed_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Reason */
+            reason: string | null;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            } | null;
+            /** Tool Name */
+            tool_name: string;
+            /** Verdict */
+            verdict: string;
+        };
+        /** ActionRecord */
+        ActionRecord: {
+            /** Args */
+            args: {
+                [key: string]: unknown;
+            };
+            /** Executed */
+            executed: boolean;
+            /** Reason */
+            reason: string;
+            /** Result Summary */
+            result_summary?: string | null;
+            /** Tool Name */
+            tool_name: string;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "allow" | "deny" | "escalate";
+        };
+        /** AgentEvent */
+        AgentEvent: {
+            /** Detail */
+            detail?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "started" | "done" | "failed";
+            /**
+             * Step
+             * @enum {string}
+             */
+            step: "guard" | "route" | "retrieve" | "plan" | "validate" | "tool" | "respond" | "handoff";
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+        };
         /** ApiKeyCreateRequest */
         ApiKeyCreateRequest: {
             /**
@@ -464,6 +586,39 @@ export interface components {
              */
             file: string;
         };
+        /** ChatMessageRequest */
+        ChatMessageRequest: {
+            /** Client Msg Id */
+            client_msg_id: string;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /** Customer Ref */
+            customer_ref?: string | null;
+            /** Text */
+            text: string;
+        };
+        /**
+         * Citation
+         * @description Matches `app/schemas/retrieval.py::CitationOut` exactly (see
+         *     docs/CONTRACTS.md "Phase 1: Retrieval" -> citation shape). Defined
+         *     again here (not imported) because `app/contracts/` must not depend on
+         *     `app/schemas/` -- Phase 5 is expected to depend on `app/contracts/`
+         *     alone. `app/agent/integrations.py` converts between the two.
+         */
+        Citation: {
+            /**
+             * Chunk Id
+             * Format: uuid
+             */
+            chunk_id: string;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** Label */
+            label: string;
+        };
         /**
          * CitationOut
          * @description Matches the `citations jsonb` shape in `messages` -- see
@@ -516,6 +671,51 @@ export interface components {
              * @default []
              */
             warnings: components["schemas"]["ConfigIssueResponse"][];
+        };
+        /** ConversationDetailResponse */
+        ConversationDetailResponse: {
+            /** Actions */
+            actions: components["schemas"]["ActionOut"][];
+            conversation: components["schemas"]["ConversationSummaryOut"];
+            /** Messages */
+            messages: components["schemas"]["MessageOut"][];
+        };
+        /** ConversationListResponse */
+        ConversationListResponse: {
+            /** Conversations */
+            conversations: components["schemas"]["ConversationSummaryOut"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** ConversationSummaryOut */
+        ConversationSummaryOut: {
+            /** Channel */
+            channel: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Customer Label */
+            customer_label: string;
+            /** Customer Ref */
+            customer_ref: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Message At */
+            last_message_at: string | null;
+            /** Last Message Preview */
+            last_message_preview: string | null;
+            /** Status */
+            status: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** DocumentListResponse */
         DocumentListResponse: {
@@ -604,6 +804,31 @@ export interface components {
             tenant_name: string;
             /** Tenant Slug */
             tenant_slug: string;
+        };
+        /** MessageOut */
+        MessageOut: {
+            /** Citations */
+            citations: {
+                [key: string]: unknown;
+            }[];
+            /** Content */
+            content: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Role */
+            role: string;
+            /** Steps */
+            steps: {
+                [key: string]: unknown;
+            }[];
         };
         /** ReadyCheck */
         ReadyCheck: {
@@ -856,6 +1081,43 @@ export interface components {
             id: string;
             /** Secret Last Four */
             secret_last_four: string;
+        };
+        /** TurnResult */
+        TurnResult: {
+            /** Actions */
+            actions?: components["schemas"]["ActionRecord"][];
+            /** Citations */
+            citations?: components["schemas"]["Citation"][];
+            /**
+             * Confidence
+             * @default 1
+             */
+            confidence: number;
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /** Grounding Score */
+            grounding_score?: number | null;
+            /**
+             * Handed Off
+             * @default false
+             */
+            handed_off: boolean;
+            /** Handoff Reason */
+            handoff_reason?: string | null;
+            /**
+             * Message Id
+             * Format: uuid
+             */
+            message_id: string;
+            /** Steps */
+            steps?: components["schemas"]["AgentEvent"][];
+            /** Text */
+            text: string;
+            /** Trace Url */
+            trace_url?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1227,6 +1489,68 @@ export interface operations {
             };
         };
     };
+    post_chat_message_v1_chat_messages_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnResult"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_active_config_endpoint_v1_config_get: {
         parameters: {
             query?: never;
@@ -1520,6 +1844,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TenantConfigResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conversations_v1_conversations_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationListResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_conversation_v1_conversations__conversation_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationDetailResponse"];
                 };
             };
             /** @description Unauthorized */

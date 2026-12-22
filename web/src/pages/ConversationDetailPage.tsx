@@ -32,9 +32,13 @@ export function ConversationDetailPage() {
       {conversation.data && (
         <>
           <PageHeader
-            title={conversation.data.customer_label}
-            description={`Status: ${conversation.data.status}`}
-            actions={conversation.data.handoff && <Badge variant="destructive">Escalated</Badge>}
+            title={conversation.data.conversation.customer_label}
+            description={`Status: ${conversation.data.conversation.status}`}
+            actions={
+              conversation.data.conversation.status === 'handoff' && (
+                <Badge variant="destructive">Escalated</Badge>
+              )
+            }
           />
           <Card>
             <CardContent className="py-6">

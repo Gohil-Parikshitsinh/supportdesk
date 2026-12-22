@@ -1,18 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { ConversationDetail, ConversationSummary } from '@/api/pending'
+import type { ConversationDetail, ConversationListResponse } from '@/api/pending'
 import { pendingRequest } from '@/api/pendingClient'
 
-// PENDING (docs/DECISIONS.md P3-010): the handoff queue is modelled as
-// `GET /v1/conversations?status=escalated`, each with an embedded
-// `handoff` object; there is no separate `/v1/handoffs` list endpoint in
-// the given contract.
-const HANDOFFS_KEY = ['conversations', 'escalated'] as const
+// PENDING (docs/DECISIONS.md P3-010, still true in Phase 4): the handoff
+// queue is modelled as `GET /v1/conversations?status=handoff`, each with
+// an embedded `handoff` object (mocked-only -- see the `Handoff` doc
+// comment in @/api/pending); there is no real `/v1/handoffs` list
+// endpoint yet (Phase 5).
+const HANDOFFS_KEY = ['conversations', 'handoff'] as const
 
 export function useHandoffQueue() {
   return useQuery({
     queryKey: HANDOFFS_KEY,
-    queryFn: () => pendingRequest<ConversationSummary[]>('/v1/conversations', { query: { status: 'escalated' } }),
+    queryFn: async () => {
+      const page = await pendingRequest<ConversationListResponse>('/v1/conversations', {
+        query: { status: 'handoff' },
+      })
+      return page.conversations
+    },
     refetchInterval: 5_000,
   })
 }
@@ -28,7 +34,7 @@ export function useClaimHandoff() {
   return useMutation({
     mutationFn: (handoffId: string) =>
       pendingRequest<ConversationDetail>(`/v1/handoffs/${handoffId}/claim`, { method: 'POST' }),
-    onSuccess: (data) => invalidateHandoffs(queryClient, data.id),
+    onSuccess: (data: ConversationDetail) => invalidateHandoffs(queryClient, data.conversation.id),
   })
 }
 
@@ -49,6 +55,6 @@ export function useResolveHandoff() {
         method: 'POST',
         body: { hand_back_to_bot: handBackToBot },
       }),
-    onSuccess: (data) => invalidateHandoffs(queryClient, data.id),
+    onSuccess: (data: ConversationDetail) => invalidateHandoffs(queryClient, data.conversation.id),
   })
 }

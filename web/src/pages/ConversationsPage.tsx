@@ -14,9 +14,9 @@ import { useConversations } from '@/hooks/useConversations'
 import type { ConversationStatus } from '@/api/pending'
 
 const STATUS_VARIANT: Record<ConversationStatus, 'default' | 'secondary' | 'destructive'> = {
-  open: 'secondary',
-  escalated: 'destructive',
-  resolved: 'default',
+  bot: 'secondary',
+  handoff: 'destructive',
+  closed: 'default',
 }
 
 export function ConversationsPage() {
@@ -33,9 +33,9 @@ export function ConversationsPage() {
         onChange={setStatus}
         options={[
           { value: 'all', label: 'All' },
-          { value: 'open', label: 'Open' },
-          { value: 'escalated', label: 'Escalated' },
-          { value: 'resolved', label: 'Resolved' },
+          { value: 'bot', label: 'Bot' },
+          { value: 'handoff', label: 'Escalated' },
+          { value: 'closed', label: 'Closed' },
         ]}
       />
 
@@ -68,9 +68,11 @@ export function ConversationsPage() {
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <Badge variant={STATUS_VARIANT[conversation.status]}>{conversation.status}</Badge>
-                      <time className="text-muted-foreground text-xs">
-                        {new Date(conversation.last_message_at).toLocaleString()}
-                      </time>
+                      {conversation.last_message_at && (
+                        <time className="text-muted-foreground text-xs">
+                          {new Date(conversation.last_message_at).toLocaleString()}
+                        </time>
+                      )}
                     </div>
                   </Link>
                 </li>

@@ -25,13 +25,19 @@ function findScriptConfig() {
   return { key, apiBase, lang, mock }
 }
 
-function createSocket(apiBase: string, conversationId: string, widgetKey: string, mock: boolean): SocketLike {
+function createSocket(apiBase: string, conversationId: string | null, widgetKey: string, mock: boolean): SocketLike {
   if (mock) return new MockSocket()
   const base = apiBase || window.location.origin
   const wsUrl = new URL('/v1/chat/ws', base.replace(/^http/, 'ws'))
-  wsUrl.searchParams.set('conversation_id', conversationId)
+  if (conversationId) wsUrl.searchParams.set('conversation_id', conversationId)
   wsUrl.searchParams.set('key', widgetKey)
   return new WebSocket(wsUrl) as unknown as SocketLike
+}
+
+let clientMsgCounter = 0
+function nextClientMsgId(): string {
+  clientMsgCounter += 1
+  return `widget-${Date.now()}-${clientMsgCounter.toString(36)}`
 }
 
 class SupportDeskWidget {
@@ -42,7 +48,7 @@ class SupportDeskWidget {
   private messages: ChatMessage[] = []
   private streamingId: string | null = null
   private panelOpen = false
-  private conversationId = `widget-${Math.random().toString(36).slice(2)}`
+  private conversationId: string | null = null
 
   private panelEl!: HTMLDivElement
   private bubbleEl!: HTMLButtonElement
@@ -192,25 +198,26 @@ class SupportDeskWidget {
   }
 
   private handleServerMessage(message: WSMessage) {
-    if (message.type === 'agent_token') {
+    if (message.type === 'message.delta') {
       if (this.streamingId) {
         const existing = this.messages.find((m) => m.id === this.streamingId)
-        if (existing) existing.content += message.token
+        if (existing) existing.content += message.text
       } else {
         const id = `streaming-${Date.now()}`
         this.streamingId = id
-        this.messages.push({ id, role: 'bot', content: message.token, citations: [] })
+        this.messages.push({ id, role: 'assistant', content: message.text, citations: [] })
       }
-    } else if (message.type === 'agent_message') {
+    } else if (message.type === 'message.final') {
+      this.conversationId = message.result.conversation_id
       this.messages = this.messages.filter((m) => m.id !== this.streamingId)
       this.streamingId = null
       this.messages.push({
-        id: message.message_id,
-        role: 'bot',
-        content: message.content,
-        citations: message.citations,
+        id: message.result.message_id,
+        role: 'assistant',
+        content: message.result.text,
+        citations: message.result.citations,
       })
-    } else if (message.type === 'handoff') {
+    } else if (message.type === 'handoff.started') {
       this.handoffEl.hidden = false
       this.handoffEl.textContent = this.t().handingOff
     }
@@ -220,9 +227,9 @@ class SupportDeskWidget {
   private handleSend() {
     const text = this.inputEl.value.trim()
     if (!text || !this.socket) return
-    this.messages.push({ id: `customer-${Date.now()}`, role: 'customer', content: text, citations: [] })
+    this.messages.push({ id: `user-${Date.now()}`, role: 'user', content: text, citations: [] })
     this.renderMessages()
-    const payload = { type: 'client_message' as const, conversation_id: this.conversationId, content: text }
+    const payload = { type: 'user.message' as const, text, client_msg_id: nextClientMsgId() }
     this.socket.send(JSON.stringify(payload))
     this.inputEl.value = ''
   }
@@ -243,7 +250,7 @@ class SupportDeskWidget {
       for (const citation of message.citations) {
         const chip = document.createElement('span')
         chip.className = 'sd-citation'
-        chip.textContent = citation.citation_label
+        chip.textContent = citation.label
         el.appendChild(document.createElement('br'))
         el.appendChild(chip)
       }
