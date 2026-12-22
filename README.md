@@ -370,3 +370,98 @@ cd api && uv run pytest         # 185+ tests: policy validator (36),
                                  # APIs), WS contract, cross-tenant
                                  # isolation.
 ```
+
+## Phase 5: Guardrails and handoff
+
+Swaps Phase 4's `BasicGuardrails`/`DbHandoffService`/`LogTracer` for
+production implementations -- Presidio+custom-recognizer PII masking
+with a per-tenant encrypted vault, layered heuristic+LLM prompt-injection
+defence, an LLM grounding judge, the full human handoff inbox (claim/
+reply/resolve, live over WebSocket both to the admin inbox and back to
+the customer), Langfuse tracing, and usage metering -- entirely behind
+the unchanged `Guardrails`/`HandoffService`/`Tracer` protocols. See
+`docs/CONTRACTS.md` "Phase 5" for the exact endpoint contract and
+`docs/ARCHITECTURE.md`'s Phase 5 section for the handoff state diagram
+and PII data flow.
+
+### PII masking and the vault
+
+Every customer message is masked before it ever reaches an LLM prompt, a
+log line, a trace span, or a stored message: `<PHONE_IN_1>`,
+`<PAN_1>`, `<AADHAAR_1>`, `<CARD_NUMBER_1>`, `<EMAIL_1>`, `<UPI_ID_1>`,
+`<IFSC_IN_1>`, `<PERSON_1>` -- the same real value always gets the same
+placeholder for a given tenant (a per-tenant encrypted vault,
+`vault_entries`; see `docs/DECISIONS.md` P5-002 for why this is
+tenant-scoped rather than per-conversation). Presidio (spaCy
+`en_core_web_sm` + custom India recognizers, Aadhaar validated via the
+Verhoeff checksum, card numbers via Luhn) is the default engine; a
+regex-only fallback with the same checksum validation and the same
+`pii_type`s takes over automatically if the spaCy model can't load
+(`PII_ENGINE=regex` forces it either way).
+
+### Prompt-injection defence
+
+Layered: heuristic pattern categories (instruction override, role play,
+system-prompt extraction, encoded payloads, tool coercion -- English,
+Hindi and Hinglish) score every message; `get_llm()` is consulted only
+when that score is ambiguous (a single soft signal), never for a
+confident allow or a confident multi-signal refuse. See
+`api/tests/guardrails/injection_corpus.yaml` (60 attacks: direct,
+indirect via a seeded document, multilingual, encoded; 40 benign
+look-alikes) and `docs/DECISIONS.md` P5-003 for exactly how the
+recall/precision/FPR numbers in this phase's PR are measured.
+
+### Handoff inbox
+
+```
+GET  /v1/handoffs?status=open|claimed|resolved
+POST /v1/handoffs/{id}/claim    {agent_name}
+POST /v1/handoffs/{id}/reply    {content}
+POST /v1/handoffs/{id}/resolve  {hand_back_to_bot}
+WS   /v1/handoffs/ws            handoff.created / handoff.updated / conversation.message
+```
+
+A reply is stored as a `human_agent` message and reaches the customer's
+own open `WS /v1/chat/ws` connection live (`human.message`); resolving
+with `hand_back_to_bot: true` unpauses the bot and publishes
+`handoff.ended` there too. Every claim/reply/resolve writes an
+`audit_log` row.
+
+### Usage
+
+```
+GET /v1/usage?from=2025-01-01&to=2025-01-31
+```
+
+`{daily: [{date, conversations, resolved_by_bot, escalations, tool_calls,
+input_tokens, output_tokens}], totals: {..., resolution_rate}}`, always
+computed directly from the raw `usage_events`/`conversations`/`handoffs`
+tables (see `docs/DECISIONS.md` P5-007 for why the Celery daily-rollup
+task, `rollup_usage_daily`, caches in Redis but is never what the
+endpoint itself reads).
+
+### Tracing
+
+`LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`/`LANGFUSE_HOST` (unset by
+default) switch `LangfuseTracer` from its `LogTracer` fallback to a real
+Langfuse trace per turn. `docker compose --profile tracing up` brings up
+a local self-hosted Langfuse at `http://localhost:3300` to point those
+at.
+
+### Tests
+
+```bash
+cd api && uv run pytest         # 295+ tests total. New in Phase 5: the
+                                 # PII corpus (62 examples, both engines,
+                                 # 0 missed/0 false positives) and
+                                 # injection corpus (100 examples) under
+                                 # api/tests/guardrails/; a full-turn PII
+                                 # leak test (50 parametrized cases); the
+                                 # end-to-end handoff loop over both real
+                                 # WebSockets; GET /v1/usage against
+                                 # hand-seeded raw events; cross-tenant
+                                 # isolation for handoffs/usage/the
+                                 # vault. Every Phase 4 test still passes
+                                 # unchanged against the new registry
+                                 # defaults.
+```
