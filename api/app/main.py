@@ -9,7 +9,19 @@ from app.core.errors import (
     http_exception_handler,
     validation_exception_handler,
 )
-from app.routers import admin, api_keys, config, documents, health, me, retrieval, tools, webhooks
+from app.routers import (
+    admin,
+    api_keys,
+    chat,
+    config,
+    conversations,
+    documents,
+    health,
+    me,
+    retrieval,
+    tools,
+    webhooks,
+)
 
 settings = get_settings()
 
@@ -43,3 +55,5 @@ app.include_router(tools.router)
 app.include_router(webhooks.router)
 app.include_router(documents.router)
 app.include_router(retrieval.router)
+app.include_router(chat.router)
+app.include_router(conversations.router)

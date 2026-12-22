@@ -25,7 +25,11 @@ class Message(TenantOwnedMixin, Base):
     )
     role: Mapped[str] = mapped_column(nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    citations: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # A JSONB *array* of citation objects ({chunk_id, document_id, label}
+    # -- see docs/CONTRACTS.md "Phase 1: citation shape"), despite the
+    # singular field name (matches the Phase 0 schema this table was
+    # created with).
+    citations: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     masked: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     # Phase 4: the client-supplied idempotency key for a chat turn (see
     # docs/CONTRACTS.md "Phase 4: chat APIs") -- a second
