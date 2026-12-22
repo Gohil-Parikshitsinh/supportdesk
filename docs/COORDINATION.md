@@ -658,3 +658,33 @@ pytest -q` -> **187 passed** in 63s (real 1m15s total), no hang, on the
 first run against this freshly created database (no pre-warming step
 run beforehand). `integration` is otherwise unchanged by this merge
 beyond Phase 4's own files. Still not merged into `main`.
+
+# Wave 2 (Phases 5-7 + UI track)
+
+Starting point: `integration` at this point contains Phases 0-4, all
+verified passing (see above). Preflight re-run before launching any Wave
+2 subagent, from a genuinely fresh database (dropped + recreated, not
+reused from the Phase 4 verification):
+- `ruff check` (api + worker), `mypy app` / `mypy worker` -- all clean.
+- `uv run pytest -q` -- **187 passed**, no hang (confirms the Phase 4
+  checkpoint-schema fix holds on a brand-new database, same as CI will
+  see).
+- `web`: fresh `pnpm install`, `pnpm run lint` (0 errors, same
+  pre-existing warnings), `pnpm run typecheck` (clean), `pnpm run test`
+  (**20/20**), `pnpm run e2e` (**19/19** Playwright).
+- `docker compose down -v` + rebuilt all 6 images from clean + `docker
+  compose up -d`: all 8 services healthy + `make seed`: 3 tenants
+  created successfully.
+
+Preflight **PASS** -- proceeding to launch Wave 2 subagents.
+
+## Wave 2 status
+
+| Track | Branch | PR | Status | Review round | Open issues |
+|---|---|---|---|---|---|
+| 5 (Guardrails/Handoff) | `phase-5-guardrails-handoff` | - | LAUNCHING | 0 | - |
+| 6 (Evaluation) | `phase-6-evaluation` | - | LAUNCHING | 0 | - |
+| 7 (Deploy) | `phase-7-deploy` | - | LAUNCHING | 0 | - |
+| UI (Product) | `phase-ui-product` | - | LAUNCHING | 0 | - |
+
+Merge order (fixed, per master-agent-wave-2-prompt.md): 5 -> 6 -> 7 -> UI.
