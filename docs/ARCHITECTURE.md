@@ -446,3 +446,125 @@ sequenceDiagram
   SQLAlchemy's reserved `Base.metadata`) for token/tool-call accounting per
   conversation. `actions.executed_at IS NOT NULL` is reused as "executed"
   rather than adding a redundant boolean column.
+
+## Phase 5: Guardrails and handoff
+
+Swaps `BasicGuardrails`/`DbHandoffService`/`LogTracer` for production
+implementations entirely behind the Phase 4 `Guardrails`/`HandoffService`/
+`Tracer` protocols (`app/contracts/`, unchanged) and adds the human
+handoff inbox, Langfuse tracing and usage metering. `app/agent/graph.py`
+is untouched -- every new component is reached exactly the way Phase 4's
+defaults were: `get_guardrails()`/`get_handoff_service()`/`get_tracer()`.
+
+### Handoff state diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> bot: conversation created
+    bot --> open: Guardrails.decide_handoff -> handoff\n(HandoffService.escalate)
+    open --> claimed: POST /v1/handoffs/{id}/claim\n(agent_name; 409 if already claimed)
+    claimed --> resolved: POST /v1/handoffs/{id}/resolve
+    resolved --> bot: hand_back_to_bot=true\n(is_bot_paused() -> false again)
+    resolved --> closed: hand_back_to_bot=false\n(conversations.status=closed)
+    claimed --> claimed: POST /v1/handoffs/{id}/reply\n(human_agent message, conv:{id} relay)
+```
+
+`bot`/`closed` above are `conversations.status` (`ConversationStatus`,
+Phase 0); `open`/`claimed`/`resolved` are the new `handoffs.status`
+(`HandoffStatus`, this phase's migration). A conversation can only ever
+have one *open-or-claimed* handoff at a time in practice (the bot is
+paused -- `is_bot_paused()` -- the instant one is created), though the
+schema doesn't hard-enforce that with a constraint; `resolve` is the only
+transition back out of `claimed`, and it always closes exactly one
+handoff row, never reopens a resolved one.
+
+Every transition (`escalate`/`claim`/`reply`/`resolve`) writes one
+`audit_log` row (`actor`, `action`, `target=handoff_id`, `diff`) and
+publishes on `WS /v1/handoffs/ws` (`handoff.created`/`handoff.updated`);
+`claim`/`reply`/`resolve` additionally publish onto the *customer's own*
+`conv:{conversation_id}` Redis channel (the one `WS /v1/chat/ws` already
+relays from -- `app/contracts/handoff.py::redis_channel_for`), so a human
+agent's reply reaches the customer live without the customer's socket
+knowing anything changed about how the bot does.
+
+### PII data flow
+
+```
+customer message (raw text)
+        │
+        ▼
+Guardrails.guard_input(tenant_id, text)        <- the ONLY two args the
+        │                                         frozen protocol passes
+        │  1. PiiMasker.mask(text)                 (see "Known protocol
+        │     - Presidio analyzer (spaCy NLP        gaps" below)
+        │       `en_core_web_sm`) + custom
+        │       India recognizers (PAN, Aadhaar
+        │       w/ Verhoeff, phone, IFSC, UPI,
+        │       card w/ Luhn) -> PIIEntity list
+        │     - regex-only fallback (same
+        │       interface) if the spaCy model
+        │       can't load -- see P5-001
+        │  2. Vault.get_or_create_placeholder(
+        │       tenant_id, pii_type, raw_value)
+        │       -> stable "<TYPE_N>" placeholder
+        │       (DB round trip: SELECT by
+        │       sha256(raw_value), INSERT+encrypt
+        │       with Fernet if new)
+        │  3. masked_text = raw text with every
+        │     entity span replaced by its
+        │     placeholder
+        ▼
+GuardResult{masked_text, pii_entities, injection_score, verdict}
+        │
+        ├─► stored as the `messages` row (masked=true) -- raw value
+        │   never reaches the DB, logs, or a trace span
+        ├─► the only text any LLM prompt ever contains (route/plan nodes)
+        └─► FakeLLM.calls records only masked_text in tests, never the
+            raw value -- see api/tests/test_pii_leak.py
+```
+
+`mask_for_logs(text)` (the `Guardrails` protocol's third surface) runs the
+same masking pipeline so `Tracer`/structured logs get an identically
+masked string, never a decrypted one.
+
+**Known protocol gap** (see docs/DECISIONS.md P5-002/P5-004, not worked
+around by changing any frozen file): `guard_input`/`decide_handoff` never
+receive a `conversation_id`, so the vault is scoped per-tenant (every
+occurrence of the same real value across every conversation for that
+tenant gets the same placeholder -- a strict superset of "stays
+consistent within a conversation"), and nothing in this phase's own files
+can resolve a placeholder back to its real value inside `tool_node`'s
+actual HTTP call (`app/agent/integrations.py::call_tool`, outside this
+phase's file areas) -- `VaultService.resolve()` exists and is tested, but
+is not wired into that call site.
+
+### New packages
+
+- `app/guardrails/`: `pii.py` (`PiiMasker` -- Presidio + custom India
+  recognizers, regex fallback), `vault.py` (`VaultService` -- encrypted
+  per-tenant placeholder store), `injection.py` (`InjectionDetector` --
+  layered heuristics + `get_llm()` classifier), `grounding.py`
+  (`GroundingJudge` -- `get_llm()`-based claim-by-claim check, regex
+  fallback), `service.py` (`ProductionGuardrails`, composing all four
+  behind the `Guardrails` protocol).
+- `app/handoff/service.py`: `ProductionHandoffService` (`HandoffService`
+  protocol's `escalate`/`is_bot_paused`, plus `list_handoffs`/`claim`/
+  `reply`/`resolve` for the REST/WS routers).
+- `app/tracing/langfuse_tracer.py`: `LangfuseTracer` (`Tracer` protocol),
+  falling back to `LogTracer` behavior (never failing the request) if
+  Langfuse is unreachable or unconfigured.
+- `app/usage/service.py`: `get_usage_summary` (direct aggregation over
+  `usage_events`/`conversations`/`handoffs`, always the source of truth)
+  + a Redis-cached rollup the Celery task below warms.
+- `app/routers/handoffs.py` (`GET/POST /v1/handoffs...`,
+  `WS /v1/handoffs/ws`), `app/routers/usage.py` (`GET /v1/usage`).
+- `worker/worker/usage_tasks.py`: `rollup_usage_daily` (per-tenant daily
+  aggregation, cached in Redis; `GET /v1/usage` recomputes from raw
+  tables regardless, so a stale/missing cache can never make the two
+  disagree -- see P5-007).
+- New migration `phase5_handoff_columns_and_vault_entries`:
+  `handoffs.status` (`HandoffStatus` enum), `handoffs.summary` (the long
+  context blurb; `handoffs.reason` is now the short reason text, not
+  reused for both as Phase 4's `DbHandoffService` did), `handoffs.claimed_at`;
+  new `vault_entries` table (RLS, same `tenant_isolation` policy as every
+  other tenant-owned table).
