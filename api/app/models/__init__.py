@@ -8,6 +8,7 @@ from app.models.handoff import Handoff
 from app.models.message import Message
 from app.models.tenant import Tenant
 from app.models.tenant_config import TenantConfig
+from app.models.tenant_secret import TenantSecret
 from app.models.tool import Tool
 from app.models.usage_event import UsageEvent
 from app.models.webhook_delivery import WebhookDelivery
@@ -24,6 +25,7 @@ __all__ = [
     "Message",
     "Tenant",
     "TenantConfig",
+    "TenantSecret",
     "Tool",
     "UsageEvent",
     "WebhookDelivery",

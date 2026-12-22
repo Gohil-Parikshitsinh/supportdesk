@@ -18,3 +18,8 @@ celery_app.conf.update(
 )
 
 celery_app.autodiscover_tasks(["worker"])
+
+# autodiscover_tasks() only imports `worker.tasks` (Celery's default
+# per-package module name); webhook_tasks.py (Phase 2) needs an explicit
+# import here to register `supportdesk.deliver_webhook`.
+from worker import webhook_tasks  # noqa: F401

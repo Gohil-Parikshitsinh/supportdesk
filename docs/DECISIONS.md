@@ -160,6 +160,151 @@ run later, once the host is reachable, slots in without conflicting.
 components are standard, auditable, and file-identical to what the CLI
 installs; only the network fetch step was unavailable here.
 
+## P2-001: `tenant_secrets` table + `tools.source_url` column (new migration `8ea5627d6fd5`)
+
+**Context**: Tool API secrets need encrypted storage separate from the
+`tools` row itself (`tools.secret_ref` already existed as a plain text
+column in Phase 0, pointing at *something*); re-importing an OpenAPI spec
+needs to tell which existing tools came from the same prior import, to
+report "removed" without guessing from name collisions alone.
+
+**Decision**: Added `tenant_secrets` (id, tenant_id, kind, ciphertext,
+last_four, timestamps), RLS-enabled+forced exactly like every other
+tenant table (same `tenant_isolation` policy as D-005/`fcd2cbf6bc8a`),
+and `tools.source_url` (nullable text, the import's URL or `"inline"`).
+Webhook signing secrets are stored directly, encrypted, in the existing
+`webhook_endpoints.secret` column instead of going through
+`tenant_secrets` -- that column is already 1:1 with its own row and never
+re-pointed elsewhere, so the extra indirection buys nothing there.
+
+**Reason**: Keeps secret storage and the audit/last-four-display concern
+in one small, RLS-protected table shared by anything that needs an
+encrypted secret (just tools for now), rather than adding ad hoc
+ciphertext columns per feature.
+
+## P2-002: Header params named `authorization`/`idempotency-key` are dropped, not skip-worthy
+
+**Context**: FastAPI auto-documents a route's `Header(...)` dependency
+parameters as OpenAPI header parameters. Each mock tenant API's auth
+dependency and `Idempotency-Key` support meant every real operation in
+their specs had a `header` parameter -- and the importer's general rule
+("a `header`/`cookie` parameter location isn't supported -- skip the
+operation") would have skipped every single mapped operation.
+
+**Decision**: `call_tool` already manages both of these itself (the
+tool's own decrypted secret as `Authorization: Bearer`, and a fresh
+`Idempotency-Key` per call) -- so the importer silently drops a header
+parameter literally named `authorization` or `idempotency-key`
+(case-insensitive) instead of surfacing it as a tool arg or skipping the
+operation. Any *other* header parameter still skips the operation with a
+clear reason, unchanged.
+
+**Reason**: These two header names are a product-level convention this
+same codebase defines and controls end-to-end (the prompt's own example
+spec, `call_tool`, and the three mock APIs all agree on them), not an
+arbitrary assumption about third-party specs -- treating them as
+"managed by the platform" rather than "unsupported" reflects that.
+
+## P2-003: `call_tool` retries only methods in `{GET, PUT, DELETE, HEAD}`, not POST
+
+**Context**: The prompt's requirement is "retries idempotent methods up
+to 2 times on 5xx/timeouts"; every `call_tool` request also carries a
+fresh `Idempotency-Key` header, which would make a retried POST safe at
+the *server* side too (the three mock APIs honor it).
+
+**Decision**: Took "idempotent methods" at face value -- POST is excluded
+from the retry set regardless of the Idempotency-Key header.
+
+**Reason**: The Idempotency-Key only makes a POST retry *safe server-side
+for APIs that implement it*; the requirement as written is about HTTP
+method semantics, not about what a given tenant's backend happens to
+support, so treating every POST as retryable would be reading something
+into the spec it doesn't say. If a tenant API genuinely needs retried
+POSTs, treating it as a PUT-style upsert operation during import/mapping
+is the better fix, not broadening this default.
+
+## P2-004: Worker Celery tasks dispose the DB engine pool after every invocation
+
+**Context**: `worker/worker/tenant_context.py`'s `with_tenant_context`
+(Phase 0) runs each task body via a fresh `asyncio.run()` call per
+invocation, but `app/db/session.py::get_engine()` is a process-wide
+`@lru_cache` singleton whose asyncpg connections are bound to the event
+loop they were opened on. A long-lived worker process invoking the same
+task more than once (exactly what `deliver_webhook`'s self-scheduled
+retries do) hit `RuntimeError: Task ... got Future ... attached to a
+different loop` on the second invocation, reproduced directly with two
+sequential `ping.apply()` calls in one process -- a latent Phase 0 bug
+that Phase 0's own single-invocation-per-process validation never
+surfaced.
+
+**Decision**: `with_tenant_context` now calls `await
+get_engine().dispose()` in a `finally` block after every task
+invocation, so the next invocation (its own new event loop) always opens
+fresh connections instead of reusing pooled ones from a closed loop.
+
+**Reason**: Follows the prompt's own guardrail ("if a requirement here
+conflicts with a Phase 0 contract... record the conflict") -- this is a
+minimal, behavior-preserving fix (no task-facing API changed) to a
+correctness bug blocking this phase's own Definition of Done item
+("retry with backoff"), not a redesign of Phase 0's tenant-context model.
+Costs one fresh connection per task instead of a warm pool across tasks,
+an acceptable trade for Celery's per-task event loop model.
+
+## P2-005: Mock tenant APIs are plain FastAPI apps outside the uv workspace
+
+**Context**: `mock-tenants/<tenant>/` needed to be independently
+buildable/deployable Docker services, not participants in the `api`/
+`worker` uv workspace.
+
+**Decision**: Each is a single `main.py` + duplicated `common.py` helper
+(not imported from `api/`), installed via a plain `requirements.txt`
+(fastapi, uvicorn, pydantic) and a shared `mock-tenants/Dockerfile`
+(`TENANT_DIR` build arg picks which tenant's code to copy in -- see
+`docker-compose.yml`'s three `*-mock` services). For tests,
+`api/tests/conftest.py`'s `mock_tenant_apis` fixture runs all three as
+plain subprocesses (`python -m uvicorn`) on fixed test-only ports
+(19001-19003, distinct from the Compose ports 9001-9003) using the same
+venv pytest already runs in (fastapi/uvicorn are already `api/`'s prod
+dependencies) -- no Docker needed to run `cd api && uv run pytest`,
+in CI or locally.
+
+**Reason**: Keeps the mock APIs realistic (separate deployables, their
+own Dockerfile, their own dependency surface) while keeping the test
+suite's only hard dependency Postgres+Redis (already required for RLS
+testing since Phase 0), not Docker-in-Docker or a live Compose stack.
+
+## P2-006: Sandbox-only Docker network workaround (not committed)
+
+**Context**: Validating `make up && make seed` in this sandbox hit a
+Docker-topology issue specific to the sandbox, not the product: this
+worktree's `postgres`/`redis` containers (already running, bound to
+5432/6379, with the `postgres`/`redis` Compose network aliases this
+project's own `docker-compose.yml` expects) were started from a sibling
+checkout's compose project (a different `docker-compose.yml` invocation,
+same file content), so this project's own `docker compose up` would try
+to create a second, conflicting Postgres/Redis pair on the same host
+ports instead of reusing them.
+
+**Decision**: Validated by building the `api`/`worker` images directly
+(`docker build --network host --build-arg BUILD_HTTPS_PROXY=...`, same
+pattern as D-008) and starting only `api`/`worker`/the three mock
+services via `docker compose up -d --no-deps`, with a **temporary,
+untracked** `docker-compose.override.yml` (never committed -- not even
+present by the time this phase's work was handed off) that pointed this
+project's default network at the sibling project's already-running
+network by name, so `postgres`/`redis`/`kapda-co-mock`/etc. all resolved
+by hostname exactly as the committed `docker-compose.yml` expects.
+`make seed` then ran unmodified and fully configured all three tenants
+against the real stack (tool import, `call_tool`, webhook delivery with
+signature verification, all confirmed via direct calls -- see this
+phase's Output Format for the evidence).
+
+**Reason**: Matches D-008's own precedent (sandbox network workarounds
+stay opt-in and out of committed defaults) -- outside this sandbox, a
+fresh `docker compose up -d --build` with no sibling project running
+needs no override at all, since there is no stray network to collide
+with.
+
 ## D-007: TypeScript pinned to 5.x in `web/`, not the newer 7.x line
 
 **Context**: `pnpm create vite` on this date resolved `typescript@~7.1.2`

@@ -36,6 +36,7 @@ services:
       DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}@postgres:5432/${POSTGRES_DB:-supportdesk}
       REDIS_URL: redis://redis:6379/0
       PLATFORM_ADMIN_TOKEN: ${PLATFORM_ADMIN_TOKEN:-change-me-in-env}
+      SECRETS_KEY: ${SECRETS_KEY:-UM61RW4rj7JYpfvIHWl7XFaRcQBhRDVkufTE6MYbMq8=}
       ENV: development
     ports:
       - "8000:8000"
@@ -60,6 +61,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-supportdesk_app}:${POSTGRES_APP_PASSWORD:-supportdesk_app}@postgres:5432/${POSTGRES_DB:-supportdesk}
       DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}@postgres:5432/${POSTGRES_DB:-supportdesk}
       REDIS_URL: redis://redis:6379/0
+      SECRETS_KEY: ${SECRETS_KEY:-UM61RW4rj7JYpfvIHWl7XFaRcQBhRDVkufTE6MYbMq8=}
       ENV: development
     depends_on:
       postgres:
@@ -80,6 +82,62 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  # --- Phase 2: mock tenant backend APIs ------------------------------
+  # One standalone FastAPI app per demo tenant (see mock-tenants/), each
+  # its own Dockerfile build (shared mock-tenants/Dockerfile, different
+  # TENANT_DIR build-arg) and its own host port so all three + the core
+  # stack can run side by side without conflicts.
+  kapda-co-mock:
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: kapda-co
+    environment:
+      MOCK_API_TOKEN: ${KAPDA_CO_MOCK_TOKEN:-kapda-dev-token}
+    ports:
+      - "9001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  carefirst-clinic-mock:
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: carefirst-clinic
+    environment:
+      MOCK_API_TOKEN: ${CAREFIRST_CLINIC_MOCK_TOKEN:-carefirst-dev-token}
+    ports:
+      - "9002:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  quicklend-mock:
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: quicklend
+    environment:
+      MOCK_API_TOKEN: ${QUICKLEND_MOCK_TOKEN:-quicklend-dev-token}
+    ports:
+      - "9003:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
 volumes:
   postgres_data:
