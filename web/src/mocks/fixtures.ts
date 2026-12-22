@@ -19,6 +19,7 @@ import type {
   WebhookDelivery,
   WebhookEndpoint,
 } from '@/api/pending'
+import { formatINR } from '@/lib/format'
 
 /** Internal mock-only shape (not a wire type): a mutable superset the
  * handlers project down to the real `ConversationSummary`/
@@ -509,9 +510,9 @@ function seedConversations(slug: TenantSlug): FixtureConversation[] {
         updated_at: new Date(Date.now() - 12 * 60_000).toISOString(),
         handoff: {
           id: mockId('handoff'),
-          reason: 'Rs5,000 refund exceeds the Rs2,000 auto-approval limit (actions.create_refund.max_amount_inr).',
+          reason: `${formatINR(5000)} refund exceeds the ${formatINR(2000)} auto-approval limit (actions.create_refund.max_amount_inr).`,
           confidence: 0.38,
-          summary: 'Customer wants a Rs5,000 refund for an order that never shipped; above the auto-approval limit.',
+          summary: `Customer wants a ${formatINR(5000)} refund for an order that never shipped; above the auto-approval limit.`,
           status: 'open',
           assigned_to: null,
           created_at: new Date(Date.now() - 12 * 60_000).toISOString(),

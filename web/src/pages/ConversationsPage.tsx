@@ -20,6 +20,16 @@ const STATUS_VARIANT: Record<ConversationStatus, 'default' | 'secondary' | 'dest
   closed: 'default',
 }
 
+// The filter tab above reads "Escalated" (what a support admin calls a
+// conversation the bot handed off) -- the row badge used the raw
+// `handoff` status enum value instead, which looks like a different
+// state to anyone matching the two up. Same label, both places.
+const STATUS_LABEL: Record<ConversationStatus, string> = {
+  bot: 'Bot',
+  handoff: 'Escalated',
+  closed: 'Closed',
+}
+
 export function ConversationsPage() {
   const [status, setStatus] = React.useState<ConversationStatus | 'all'>('all')
   const conversations = useConversations(status === 'all' ? undefined : status)
@@ -68,7 +78,7 @@ export function ConversationsPage() {
                       <p className="text-muted-foreground truncate text-sm">{conversation.last_message_preview}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
-                      <Badge variant={STATUS_VARIANT[conversation.status]}>{conversation.status}</Badge>
+                      <Badge variant={STATUS_VARIANT[conversation.status]}>{STATUS_LABEL[conversation.status]}</Badge>
                       {conversation.last_message_at && (
                         <time
                           dateTime={conversation.last_message_at}

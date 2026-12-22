@@ -111,9 +111,9 @@ export function StyleguidePage() {
       <section className="space-y-3">
         <h2 className="text-lg font-semibold">Stat card</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <StatCard icon={ActivityIcon} label="Conversations" value="492" change={-0.14} />
+          <StatCard icon={ActivityIcon} label="Conversations" value="492" change={-0.14} goodDirection="neutral" />
           <StatCard icon={ActivityIcon} label="Escalations" value="68" change={-0.04} goodDirection="down" />
-          <StatCard icon={ActivityIcon} label="Tool calls" value="1,093" change={null} />
+          <StatCard icon={ActivityIcon} label="Tool calls" value="1,093" change={null} goodDirection="neutral" />
         </div>
       </section>
 

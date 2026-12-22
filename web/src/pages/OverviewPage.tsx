@@ -72,12 +72,14 @@ export function OverviewPage() {
               icon={ActivityIcon}
               label="Conversations"
               value={usage.data.totals.conversations.toLocaleString()}
+              goodDirection="neutral"
               change={prevUsage.data ? fractionalChange(usage.data.totals.conversations, prevUsage.data.totals.conversations) : undefined}
             />
             <StatCard
               icon={CheckCircle2Icon}
               label="Bot resolution rate"
               value={`${Math.round(usage.data.totals.resolution_rate * 100)}%`}
+              goodDirection="up"
               change={
                 prevUsage.data ? fractionalChange(usage.data.totals.resolution_rate, prevUsage.data.totals.resolution_rate) : undefined
               }
@@ -93,6 +95,7 @@ export function OverviewPage() {
               icon={WrenchIcon}
               label="Tool calls"
               value={usage.data.totals.tool_calls.toLocaleString()}
+              goodDirection="neutral"
               change={prevUsage.data ? fractionalChange(usage.data.totals.tool_calls, prevUsage.data.totals.tool_calls) : undefined}
             />
           </div>

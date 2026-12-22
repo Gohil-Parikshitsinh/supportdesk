@@ -4,7 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 
-function Delta({ change, goodDirection }: { change: number | null; goodDirection: 'up' | 'down' }) {
+function Delta({ change, goodDirection }: { change: number | null; goodDirection: 'up' | 'down' | 'neutral' }) {
   if (change === null) return null
   if (Math.abs(change) < 0.005) {
     return (
@@ -14,12 +14,17 @@ function Delta({ change, goodDirection }: { change: number | null; goodDirection
     )
   }
   const isUp = change > 0
-  const isGood = isUp === (goodDirection === 'up')
+  // A plain volume metric (conversations, tool calls) has no inherent
+  // "good" direction -- more conversations isn't necessarily bad, fewer
+  // isn't necessarily good -- so it stays neutral-coloured rather than
+  // painting one direction red, matching StatCard's own doc comment on
+  // `goodDirection`.
+  const isGood = goodDirection === 'neutral' ? null : isUp === (goodDirection === 'up')
   return (
     <span
       className={cn(
         'inline-flex items-center gap-1 text-xs font-medium tabular-nums',
-        isGood ? 'text-status-ready' : 'text-status-failed',
+        isGood === null ? 'text-muted-foreground' : isGood ? 'text-status-ready' : 'text-status-failed',
       )}
     >
       {isUp ? <TrendingUpIcon className="size-3" aria-hidden="true" /> : <TrendingDownIcon className="size-3" aria-hidden="true" />}
@@ -41,7 +46,10 @@ export function StatCard({
   /** Fractional change vs. the previous period (0.12 = +12%), or `null`
    * while it's still loading / unavailable. */
   change?: number | null
-  goodDirection?: 'up' | 'down'
+  /** Which direction counts as "good" for this metric's colour --
+   * `'neutral'` for a plain volume count that isn't inherently good or
+   * bad either way (e.g. conversations, tool calls). */
+  goodDirection?: 'up' | 'down' | 'neutral'
 }) {
   return (
     <Card>

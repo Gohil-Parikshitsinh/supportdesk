@@ -177,8 +177,8 @@ Playwright/axe green. Scores below are the lowest-scoring lines found in
 
 | Screen | Before (lowest lines) | After |
 |---|---|---|
-| Overview | interaction 2, consistency 2, hierarchy 3 | all lines 4–5: date-range control, real deltas vs. previous period, top escalation reasons and recent (real) handoffs, onboarding checklist. |
-| Handoff inbox | hierarchy 2, states 2, consistency 2, interaction 2 | all lines 4–5: queue shows reason/confidence/wait time; claim moves you straight to the "Claimed" tab with the composer open; live `WS /v1/handoffs/ws` updates with a "N new" pill instead of reordering the list; J/K/C/E shortcuts; unread badge in the sidebar. |
+| Overview | interaction 2, consistency 2, hierarchy 3 | all lines 4–5: date-range control, real deltas vs. previous period, top escalation reasons and recent (real) handoffs, onboarding checklist. Stat-card deltas now colour by whether the metric's direction is actually good (`goodDirection="neutral"` for plain volume counts -- conversations, tool calls -- so a falling count doesn't read as "bad" by default; see §8a). |
+| Handoff inbox | hierarchy 2, states 2, consistency 2, interaction 2 | all lines 4–5: queue shows reason/confidence/wait time; claim moves you straight to the "Claimed" tab with the composer open; live `WS /v1/handoffs/ws` updates with a "N new" pill instead of reordering the list; J/K/C/E shortcuts; unread badge in the sidebar. (Polish briefly regressed to 3/5 after this re-audit was first written -- a hardcoded `"Rs5,000"`/`"Rs2,000"` fixture string bypassed `formatINR()`; fixed in §8a, re-verified 4–5.) |
 | Eval results | did not exist | 4–5: headline metrics, per-category bars, filterable case table, run metadata strip. |
 | Onboarding | did not exist | 4–5: 5-step checklist, progress bar, dismissible. |
 | Landing page | did not exist | 4–5: hero, 4-step "how it works", safety story, "Try the demo" tenant picker. |
@@ -202,6 +202,46 @@ table), not page-level horizontal scroll. Called out explicitly here
 rather than silently treated as compliant, since it's the one place the
 rubric's "no horizontal scroll" line is satisfied by a contained scroll
 area instead of truly no scroll at all. (UI-109)
+
+## 8a. Fix round 1 (independent review)
+
+A separate reviewer subagent blind-scored every screen with its own
+Playwright screenshots against this rubric and caught one real,
+blocking regression this re-audit had missed, plus two non-blocking
+nits. All three fixed in this round:
+
+- **Blocking -- Handoff inbox, Polish: 3/5.** `web/src/mocks/fixtures.ts`
+  had a hardcoded `'Rs5,000 refund exceeds the Rs2,000 auto-approval
+  limit...'` escalation `reason`/`summary` string that bypassed the
+  phase's own `formatINR()` helper, rendering "Rs" instead of "₹" in the
+  handoff queue row, the handoff detail header, and (same root cause,
+  same fixture object) Overview's "Top escalation reasons" and "Recent
+  handoffs" widgets. Fixed by building both strings with
+  `` `${formatINR(5000)} refund exceeds the ${formatINR(2000)}...` ``
+  instead of a literal "Rs"-prefixed string. Two other "Rs..." strings in
+  the same file (a customer's own chat message and a bot's own chat
+  reply, e.g. "I want a full refund for my Rs5,000 order") were left
+  as-is deliberately -- they're dialogue *content*, not a UI-rendered
+  value, the same distinction already drawn for currency formatting in
+  §7. Re-screenshotted and re-verified Handoff inbox and Overview at
+  375px/1440px, light/dark: both back to 4–5 on every line (and axe
+  still reports zero serious/critical violations on both routes).
+- **Non-blocking -- Overview stat-card deltas coloured by raw direction,
+  not by goodness.** `StatCard`'s `goodDirection` prop gained a
+  `'neutral'` value for a plain volume metric that isn't inherently good
+  or bad either way; Overview's "Conversations" and "Tool calls" cards
+  now use it (a falling conversation count no longer reads as "bad" in
+  red), while "Bot resolution rate" (`up`) and "Escalations" (`down`)
+  keep their genuine good/bad judgement.
+- **Non-blocking -- Conversations list "Escalated" (filter tab) vs.
+  "handoff" (row badge) terminology mismatch.** The row badge was
+  rendering the raw `ConversationStatus` enum value instead of a
+  human label; added a `STATUS_LABEL` map (`handoff` → "Escalated",
+  matching the filter tab) alongside the existing `STATUS_VARIANT` map.
+
+Re-ran the full suite after all three fixes: Vitest 42/42, Playwright +
+axe 29/29 (zero serious/critical violations), `tsc` clean, lint clean,
+widget still 4.8 KB gzipped -- no regressions elsewhere.
 
 ## 9. PENDING items for backend phases
 
