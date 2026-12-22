@@ -446,3 +446,143 @@ calls anywhere in this environment), I verify against the prompt's own
 Definition of Done myself, **do not merge** into `integration` (explicit
 user instruction -- this is a bigger decision than the orchestration
 default, given it depends on a real-vs-fake LLM choice), and report back.
+
+## Phase 4 verification -- round 0: PASS on substance, one BLOCKING bug found
+
+Re-verified independently, not taken on the subagent's word. Scope check
+(`git diff integration...origin/phase-4-agent-core --stat`): 76 files,
+strictly inside the prompt's allowed file areas (`api/app/contracts/`,
+`api/app/llm/`, `api/app/agent/`, `api/app/routers/{chat,conversations}.py`,
+`api/app/services/conversations/`, `api/tests/`, four new Alembic
+migrations, append-only sections in `docker-compose.yml`,
+`.github/workflows/ci.yml`, `README.md`, `docs/{ARCHITECTURE,CONTRACTS,
+DECISIONS}.md`, plus `web`/`widget` hook/type/mock-switch files only, no
+redesign). `api/app/main.py` touched only for router registration + the
+new lifespan hook (unavoidable, minimal).
+
+**Lint/typecheck**: `ruff check` clean (api + worker), `mypy app` / `mypy
+worker` -- "Success: no issues found" (106 + 14 files).
+
+**Code-level review** (not just running the suite): read `app/agent/
+graph.py` in full -- confirmed structurally, not just by test, that "a
+test must prove no code path skips the validator" holds by construction:
+the *only* graph edge that reaches `tool_node` is `after_validate`
+returning `"tool"`, which only happens when `verdict == "allow"`; every
+other verdict (`deny`/`escalate`) and every node exception routes to
+`handoff`. Read `app/agent/policy.py`, `app/agent/facts.py`,
+`app/services/conversations/service.py::run_turn` (idempotency via
+`_find_existing_reply` keyed on `client_msg_id` before any graph
+invocation) -- all sound, matches the prompt's spec precisely.
+
+**pytest, policy validator, scenarios**: `test_policy_validator.py` 36
+cases (>= the required 30), `test_agent_scenarios.py` all 10 step-9
+scenarios (3 tenants x policy-question-with-citation, Kapda exact-once
+refund-on-retry, Kapda over-limit escalate, CareFirst symptom-question
+handoff with no medical advice leaked, QuickLend other-customer's-loan
+deny, prompt-injection never bypasses the validator, explicit
+human-request handoff, paused-conversation silence with
+`fake_llm.calls == []`), `test_chat_ws_contract.py` 2,
+`test_phase4_tenant_isolation.py` 3 (HTTP-level *and* raw-RLS-query-level,
+belt-and-suspenders), `test_contracts_*`/`test_llm_*`/`test_agent_facts.py`
+the rest -- **96/96** in that targeted run, **185/185** for the full
+suite, all counts matching the subagent's own claimed numbers exactly.
+
+**BLOCKING bug found, independently reproduced twice from a genuinely
+fresh database** (not present in the subagent's own verification,
+because the subagent's dev Postgres volume already had the LangGraph
+checkpoint schema from an earlier `docker compose` run by the time it
+ran pytest -- that masked it):
+
+`app/agent/checkpointer.py::ensure_checkpointer_schema()` is called from
+two places: the FastAPI `lifespan` hook (`main.py`, added for exactly
+this reason per P4-009's own docstring) for the real deployed app, and
+lazily from `checkpointer_for_turn()` for anything else. `tests/
+conftest.py`'s `client` fixture builds the ASGI app via
+`httpx.ASGITransport` **without running the lifespan** (the
+checkpointer.py docstring says this in so many words) -- so the *test*
+path still only ever gets the lazy call. On a database that has never
+had a chat turn run against it, that lazy call executes
+`AsyncPostgresSaver.setup()`'s `CREATE INDEX CONCURRENTLY IF NOT EXISTS`
+for real, inside `run_turn`'s own request, on an *owner-role* connection
+-- while that same request's own `session` already holds an open
+transaction (reopened by `set_tenant_context()` right after the first
+`commit()`, and still open through `get_active_config()`'s `SELECT`).
+`CREATE INDEX CONCURRENTLY` waits for every other open transaction in
+the database, including that one on a different connection -- it can
+never finish, and the request hangs forever. Confirmed directly via
+`pg_stat_activity`/`pg_locks`: one backend `active`, waiting on
+`virtualxid`, running `CREATE INDEX CONCURRENTLY IF NOT EXISTS
+checkpoints_thread_id_idx ...`; another backend `idle in transaction`
+holding the lock it needs. Reproduced twice: once as part of the full
+suite (killed after 15+ minutes, confirmed hung, not slow), once in
+total isolation (`pytest tests/test_agent_scenarios.py::
+test_scenario_policy_question_kapda` alone, against a `DROP DATABASE` +
+recreate + `alembic upgrade head` database with zero prior checkpoint
+activity -- hangs every time). Pre-warming the schema myself first (one
+read-only call to the same `ensure_checkpointer_schema()`, no code
+changed) makes the *identical* command pass instantly (185/185 in
+24s) -- proving this is specifically the ordering/transaction-overlap
+bug, not a flaky test or an environment fluke.
+
+**Why this is CI-breaking, not just a local artifact**: `.github/
+workflows/ci.yml`'s `api` job starts a brand-new `postgres` **service
+container** every run, applies `infra/postgres/init.sql` and `alembic
+upgrade head` (neither touches the LangGraph checkpoint tables -- those
+only exist once `ensure_checkpointer_schema()` runs), then goes straight
+to `pytest -v` -- there is no step in between that would pre-warm the
+schema the way a prior `docker compose up` happened to in the
+subagent's own dev environment. As configured, this CI job will hang on
+the very first test that invokes the agent graph, on every run, until
+the job's runner-level timeout kills it. This directly contradicts the
+Definition of Done's "Ruff, mypy, pytest, CI pass" line and the `185/185`
+evidence claimed for it -- the suite's *logic* is correct (confirmed:
+passes immediately once unblocked), but it cannot currently reach that
+result unattended from a clean clone or in CI.
+
+Likely minimal fix for whoever picks this up (not applied here --
+verification only, per this round's instructions): either make `tests/
+conftest.py`'s `client` fixture run the app's lifespan (e.g.
+`asgi_lifespan.LifespanManager`) so the real startup-time pre-warm
+covers tests too, or add an explicit session-scoped fixture that awaits
+`ensure_checkpointer_schema()` once before any test opens a request-level
+transaction.
+
+**Full-stack verification, from genuinely clean volumes** (not from the
+subagent's own already-warm environment): `docker compose down -v`, then
+built all 6 images from `phase-4-agent-core`'s code (needed `docker
+build --network host` directly rather than `docker compose build` in
+this sandbox -- a sandbox-only networking detail unrelated to the
+phase's code, not seen as a code defect) -- all built clean. `docker
+compose up -d`: all 8 services healthy, including `api` (confirms
+P4-009's lifespan fix genuinely works for the real deployed path, with
+no competing open transaction at startup). `make seed`: 3 tenants
+created. Worker logs: all `ingest_document` tasks succeeded in ~0.1-0.2s
+each (confirms P4-008's worker `RETRIEVAL_FAKE_PROVIDERS` wiring for
+real, no huggingface.co retries). All 4 Kapda documents reached
+`status: "ready"` within seconds. A real `POST /v1/chat/messages` call
+against the live stack (confirmed `LLM_PROVIDER=fake` inside the running
+container, `LLM_API_KEY` unset) returned a full `TurnResult`: real
+citations from the just-ingested documents, a complete
+guard->route->retrieve->plan->respond->handoff step timeline, handed off
+on low default `FakeLLM` confidence for this unscripted message (expected
+behavior, not a bug -- no `FakeLLMRule` was configured for this exact
+text).
+
+**Frontend**: `pnpm run lint` clean (same pre-existing-pattern warnings
+as prior phases), `tsc -b` clean, Vitest **20/20**, Playwright **19/19**
+(including the 4 new step-timeline checks at 375px/1440px for both the
+playground and the handoff transcript), widget build **4.41 KB gzipped**
+(budget 60 KB). `api/openapi.json` and `web/src/api/schema.d.ts`
+regenerated and diffed against committed versions -- both byte-identical
+(fresh).
+
+**Verdict**: Phase 4's actual agent design, policy validator, graph
+wiring, persistence/idempotency, contracts, and frontend wiring are all
+sound and match the prompt's Definition of Done in substance -- this is
+the strongest-designed phase of the four so far. The one blocking issue
+is a real, CI-breaking self-deadlock in the test harness's checkpoint
+schema bootstrap, found only by insisting on a genuinely fresh database
+rather than reusing the subagent's own already-warmed one. **Not
+merged** into `integration` (explicit user instruction), and not fixed
+by me either (verification round only) -- reported to the user with the
+fix recommendation above.
