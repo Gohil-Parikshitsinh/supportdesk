@@ -5,15 +5,19 @@ upload policy documents and define tone, permitted actions, refund limits
 and escalation rules in YAML; an AI agent answers their customers with
 citations and calls the tenant's backend APIs under a policy validator.
 
-**Phase 0** built the foundation: schema, tenant isolation, auth, API
-contracts, a typed frontend skeleton, and the dev/CI pipeline. **Phase 1
-(this branch) adds retrieval**: document upload/ingestion, chunking,
-embeddings, hybrid (lexical + vector) search with reranking, and
-citations -- see "Phase 1: Retrieval" below. There is still no agent
-loop or LLM calls, and no real product UI beyond the health/me
-smoke-test page -- see `docs/ARCHITECTURE.md` for the full scope
-statement and `docs/CONTRACTS.md` for the message contracts later
-phases will use.
+**This `integration` branch merges Phases 0-3**: Phase 0 (foundation:
+schema, tenant isolation, auth, API contracts, dev/CI pipeline), Phase 1
+(retrieval: document upload/ingestion, chunking, embeddings, hybrid
+search with reranking, citations), Phase 2 (config + tools: versioned
+YAML tenant config, three mock tenant backend APIs, OpenAPI tool import,
+signed webhooks), and Phase 3 (frontend: the full admin dashboard, handoff
+inbox, chat playground, and an embeddable widget) -- see each phase's
+section below. There is still no agent loop or real LLM calls (Phase 4+);
+the frontend's conversations/handoffs/usage screens and the chat widget
+still run against mocks for that reason (see `docs/COORDINATION.md` for
+exactly which contract fields are still mocked-vs-real and why).
+`docs/ARCHITECTURE.md` has the full scope statement per phase and
+`docs/CONTRACTS.md` the message contracts later phases will use.
 
 ## Repository layout
 
