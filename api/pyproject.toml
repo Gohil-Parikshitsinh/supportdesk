@@ -21,11 +21,12 @@ dependencies = [
     "cryptography>=43.0,<44.0",  # Fernet symmetric encryption for tool/webhook secrets at rest
     "jsonschema>=4.23,<5.0",  # validates call_tool args against an imported tool's input_schema
     "httpx>=0.27,<1.0",  # tool HTTP client (already a test dep; now also a runtime dep)
-    "langgraph>=0.2,<0.3",
+    # Phase 4 (agent core):
+    "langgraph>=0.2,<0.3",  # pinned to 0.2.x -- the only line resolvable against langgraph-checkpoint-postgres, see docs/DECISIONS.md P4-006
     "langgraph-checkpoint-postgres>=2.0,<3.0",
-    "openai>=1.54,<2.0",
-    "anthropic>=0.39,<1.0",
-    "psycopg[binary,pool]>=3.2,<4.0",
+    "openai>=1.54,<2.0",  # OpenAICompatibleLLM
+    "anthropic>=0.39,<1.0",  # AnthropicLLM
+    "psycopg[binary,pool]>=3.2,<4.0",  # LangGraph's Postgres checkpointer
 ]
 
 [dependency-groups]
@@ -37,8 +38,8 @@ dev = [
     "mypy>=1.13,<2.0",
     "types-pyyaml>=6.0,<7.0",
     "types-jsonschema>=4.23,<5.0",
-    "respx>=0.21,<1.0",
-    "httpx-ws>=0.6,<1.0",
+    "respx>=0.21,<1.0",  # mocks HTTP for app/llm/ client tests (no real LLM call, ever)
+    "httpx-ws>=0.6,<1.0",  # WS contract tests (same event loop as every other async test)
 ]
 
 [tool.ruff]
