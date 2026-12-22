@@ -927,3 +927,27 @@ database): `alembic upgrade head` -> single clean head through
 both clean (125 source files). `uv run pytest -q` -> **306 passed** in
 59.94s, no hang -- matches the pre-merge independent verification
 exactly. `integration` now contains Phases 0-6, all verified.
+
+## UI (Product) -- review round 2: APPROVE
+
+Fix round 1 (commit `4a46b91` on `phase-ui-product`) independently
+re-verified from scratch (not trusting the subagent's self-report):
+`git show --stat` confirmed the claimed files changed; the `fixtures.ts`
+diff genuinely replaces the literal `'Rs5,000'`/`'Rs2,000'` strings with
+`formatINR(5000)`/`formatINR(2000)` template literals (a real fix using
+the existing `Intl.NumberFormat('en-IN')`-backed helper, not a cosmetic
+rename); the two remaining "Rs..." strings in the same file confirmed to
+be genuine chat-message dialogue content (`role: 'user'`/`'assistant'`),
+not another instance of the bug. Fresh Playwright screenshots (own run,
+light+dark, 375px/1440px) confirm the Rupee symbol now renders correctly
+in Handoff inbox (queue + detail) and Overview; Handoff inbox's Polish
+line re-scores 5/5 (was 3/5), all other lines unchanged. Both
+non-blocking nits (StatCard neutral-direction coloring; Conversations
+"Escalated" label) confirmed as real, correct fixes with no regressions.
+Quality gates re-run independently: Vitest 42/42, Playwright+axe 29/29
+(zero serious/critical violations), `tsc` clean, widget 4.8KB gzipped --
+all matching the subagent's report exactly.
+
+**Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
+needed. PR #3 is last in the fixed merge order (5 -> 6 -> 7 -> UI) --
+held until Phase 7 merges.
