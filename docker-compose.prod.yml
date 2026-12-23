@@ -125,6 +125,14 @@ services:
       RATE_LIMIT_AUTH_PER_IP: ${RATE_LIMIT_AUTH_PER_IP:-40}
       BODY_LIMIT_DEFAULT_BYTES: ${BODY_LIMIT_DEFAULT_BYTES:-1048576}
       BODY_LIMIT_DOCUMENTS_BYTES: ${BODY_LIMIT_DOCUMENTS_BYTES:-26214400}
+      # W4A-010: the app-level default (app/core/config.py) is a dev
+      # convenience list (localhost/127.0.0.1 + this repo's own mock-
+      # tenant hostnames) meant for `make up`/tests, not production --
+      # explicitly empty here unless a real deployment's tenants
+      # actually need a private-network host allow-listed (Codex review
+      # finding: leaving the dev default live in prod would let a tool
+      # call reach a loopback listener inside this very container).
+      ALLOWED_TOOL_EXECUTION_HOSTS: ${ALLOWED_TOOL_EXECUTION_HOSTS:-[]}
       # Migrations already ran in the one-shot `migrate` job above.
       MIGRATE_ON_START: "false"
     volumes:

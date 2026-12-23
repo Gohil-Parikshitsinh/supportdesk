@@ -12,6 +12,7 @@ the terminal `handoff` node.
 """
 
 import functools
+import json
 import operator
 import uuid
 from collections.abc import Awaitable, Callable
@@ -43,10 +44,16 @@ INTENT_SCHEMA: dict[str, Any] = {
     "required": ["intent"],
 }
 
-CONFIDENCE_SCHEMA: dict[str, Any] = {
+PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"confidence": {"type": "number", "minimum": 0, "maximum": 1}},
-    "required": ["confidence"],
+    "properties": {
+        "answer": {
+            "type": "string",
+            "description": "The reply to show the customer, in plain text (never JSON).",
+        },
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    },
+    "required": ["answer", "confidence"],
 }
 
 
@@ -55,6 +62,13 @@ class AgentState(TypedDict, total=False):
     tenant_slug: str
     conversation_id: str
     customer_ref: str | None
+    # Whether `customer_ref` above was established by a server-issued
+    # identity (an admin-scope caller, or a widget caller carrying a
+    # valid `customer_token` -- see app/agent/identity.py) rather than
+    # merely claimed by the caller. Never trust a *claimed* customer_ref
+    # for an ownership check -- see app/agent/policy.py step 5 and
+    # docs/CONTRACTS.md "Customer identity".
+    identity_verified: bool
     client_msg_id: str
     raw_text: str
     config: dict[str, Any]
@@ -95,6 +109,11 @@ class AgentDeps:
     guardrails: Any
     handoff_service: HandoffService
     trace_ctx: TraceContext
+
+
+def _looks_like_json_object(text: str) -> bool:
+    stripped = text.strip()
+    return stripped.startswith("{") and stripped.endswith("}")
 
 
 def _detect_language(text: str, allowed: list[str]) -> str:
@@ -175,6 +194,17 @@ async def guard_node(deps: AgentDeps, state: AgentState) -> dict[str, Any]:
         "handoff_reason": None,
         "refused": False,
         "refuse_text": None,
+        # Turn-scoped usage/tool counters -- reset here (the first node
+        # of every turn) same as `tool_loop_count`/`actions` above, so
+        # they never carry a previous turn's totals forward. The
+        # LangGraph checkpointer persists state *across* turns of the
+        # same conversation (keyed by `thread_id` = conversation_id), and
+        # any key this node doesn't explicitly overwrite here survives
+        # from the previous turn's final checkpoint -- see
+        # docs/DECISIONS.md W4A-003.
+        "usage_input_tokens": 0,
+        "usage_output_tokens": 0,
+        "tool_call_count": 0,
         "_step_detail": {"verdict": result.verdict, "injection_score": result.injection_score},
     }
     if result.verdict == "refuse":
@@ -296,7 +326,7 @@ async def plan_node(deps: AgentDeps, state: AgentState) -> dict[str, Any]:
     messages.append(ChatMsg(role="user", content=state["masked_text"]))
 
     response = await deps.llm.complete(
-        messages, tools=tools or None, response_schema=CONFIDENCE_SCHEMA
+        messages, tools=tools or None, response_schema=PLAN_SCHEMA
     )
 
     proposed: dict[str, Any] | None = None
@@ -308,8 +338,36 @@ async def plan_node(deps: AgentDeps, state: AgentState) -> dict[str, Any]:
     if response.parsed and isinstance(response.parsed.get("confidence"), int | float):
         confidence = float(response.parsed["confidence"])
 
+    # `response.text` is the raw, un-rendered message content -- for a
+    # real OpenAI-compatible provider honoring `response_schema`, that IS
+    # the entire JSON object (e.g. `{"answer": "...", "confidence": 0.9}`),
+    # never plain text (see app/llm/openai_compatible.py). Reading
+    # `response.text` straight into the customer-visible answer was the
+    # real-LLM bug (docs/DECISIONS.md W4A-001): the customer saw literal
+    # JSON. `response.parsed["answer"]` is the one place the actual
+    # customer-facing text lives whenever the model *did* return
+    # structured output; `response.text` is only ever the right source
+    # when there's no (valid) structured `answer` to read -- a tool-call
+    # turn (no final answer yet this round) or a provider/FakeLLM rule
+    # that genuinely answered in plain text.
+    answer_text = response.text or ""
+    if isinstance(response.parsed, dict) and isinstance(response.parsed.get("answer"), str):
+        answer_text = response.parsed["answer"]
+    elif not proposed and isinstance(response.text, str) and _looks_like_json_object(response.text):
+        # Defensive fallback: no usable `.parsed`, no tool call, and the
+        # raw text still looks like the schema's JSON shape (e.g. a
+        # provider/client that honors `response_format` in the request
+        # but doesn't surface a separately-parsed field) -- try to pull
+        # `answer` out of it ourselves rather than ever showing the
+        # customer a raw JSON blob.
+        try:
+            decoded = json.loads(response.text)
+        except ValueError:
+            decoded = None
+        answer_text = decoded.get("answer", "") if isinstance(decoded, dict) else ""
+
     return {
-        "answer_text": response.text or "",
+        "answer_text": answer_text,
         "confidence": confidence,
         "proposed_tool_call": proposed,
         "tool_result_note": None,
@@ -338,7 +396,13 @@ async def validate_node(deps: AgentDeps, state: AgentState) -> dict[str, Any]:
     args = proposed["args"]
 
     context = await facts_module.fetch_facts(
-        deps.session, deps.tenant_id, deps.tenant_slug, state.get("customer_ref"), tool_name, args
+        deps.session,
+        deps.tenant_id,
+        deps.tenant_slug,
+        state.get("customer_ref"),
+        tool_name,
+        args,
+        identity_verified=state.get("identity_verified", False),
     )
     verdict = validate_policy(state["config"], tool_name, args, context)
 
