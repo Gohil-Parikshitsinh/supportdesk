@@ -3364,3 +3364,572 @@ real ... in .env.prod` / explicit production overrides). (3) a
 collision-avoidance rename is simpler and more robust than trying to
 reject/rewrite an imported tool's name elsewhere, and only ever changes
 anything on the rare call where a real collision actually exists.
+## W4D-001: `COMPOSE_FILE` made overridable in `deploy.sh`/`backup.sh`/`restore.sh`
+
+**Context**: Wave 4 Track D (infra fixes). All three scripts hardcoded
+`COMPOSE_FILE="docker-compose.prod.yml"` with no way to point them at a
+different compose file, which made it impossible to exercise
+`deploy.sh`'s real control flow (first-deploy backup-skip, password
+sync, rollback) against a scratch/throwaway stack without touching the
+actual dev stack other sessions on the same host were also using.
+
+**Decision**: changed all three to `COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"`
+(the same already-established convention `ENV_FILE`/`STATE_FILE` use in
+`deploy.sh`). Default behavior on a real deploy is completely
+unchanged -- this only adds an escape hatch for tests.
+
+**Reason**: needed to actually run `deploy.sh` end-to-end against a
+scratch project (`docker compose -p w4d-scratch-first -f
+<scratch-compose-file> ...`) to produce real before/after evidence for
+W4D-003/W4D-004 below, rather than just reading the script and
+reasoning about it.
+
+## W4D-002: `/data/documents` ownership migration via a root-starting entrypoint
+
+**Context**: Codex finding #24 (PR #6). An existing `documents_data`
+volume from an image generation that didn't yet pre-create
+`/data/documents` as `appuser` (or any other root-owned state) breaks
+startup on a newer, non-root image: "permission denied" writing to
+`/data/documents`, confirmed by actually running a non-root container
+(`--user 10001:10001`) against a volume manually set to `root:root` and
+getting exactly that error.
+
+**Decision**: both the `api` and `worker` Dockerfile stages no longer
+set `USER 10001` before `ENTRYPOINT`; the container now starts as root
+so `docker-entrypoint.sh`/`worker/docker-entrypoint.sh` (both
+`source`ing the shared `infra/docker/entrypoint-common.sh`) can check
+`/data/documents`'s ownership, `chown -R` it to uid/gid 10001 only if
+it doesn't already match, then `exec setpriv --reuid=10001
+--regid=10001 --init-groups "$0" "$@"` to re-exec the same entrypoint
+script as the non-root app user before the real `uvicorn`/`celery`
+process ever runs. `setpriv` is already present in the
+`python:3.12-slim` base image (util-linux) -- no new package needed.
+Idempotent and safe on every start: confirmed by running the api/worker
+entrypoints twice in a row against the same previously-root-owned
+volume and seeing the chown/log line appear only on the first run, with
+`id` inside the container showing `uid=10001(appuser)` both times and
+a test file write succeeding both times.
+
+Also found and fixed along the way: `HEALTHCHECK`/`docker exec` run as
+the image's *configured* `USER` (now unset/root, since nothing in the
+image declares `USER 10001` any more), not as PID 1's actual current
+uid after the entrypoint's own privilege drop -- confirmed directly
+(`docker exec <container> id` returned `uid=0(root)` against a
+container whose real `uvicorn`/`celery` process was already running as
+10001). Both `HEALTHCHECK` lines now explicitly run their probe command
+through `setpriv --reuid=10001 --regid=10001 --init-groups` too, so the
+periodic health-check process itself is non-root as well, not just the
+long-running server process.
+
+**Reason**: this is the standard "start as root for one narrow fixup,
+then drop privileges before the real process" pattern (the same
+technique official `postgres`/`mysql` images use) -- it's the only way
+to fix an *existing* volume's ownership from inside the container
+itself, since a non-root process can never `chown` a directory it
+doesn't already own. docs/DECISIONS.md P7-003 ("every production image
+runs as non-root") still holds for the actual long-running
+`uvicorn`/`celery` process; only this brief, root-only, usually-a-no-op
+fixup step ever runs as root, and it never touches request-handling
+code.
+
+## W4D-003: `deploy.sh` no longer runs `backup.sh` before Postgres exists; role passwords synced on every deploy
+
+**Context**: Codex finding #23 (PR #2) and finding #26 (PR #8).
+Reproduced both against a real, throwaway Postgres container before
+changing anything:
+- **#23**: on a genuinely first deploy (nothing pulled/created yet),
+  the old unconditional pre-deploy backup step ran `backup.sh`, which
+  `docker compose exec`s into a running `postgres` container that
+  doesn't exist yet -- `service "postgres" is not running` -- aborting
+  the very first deploy with "Backup failed -- aborting deploy before
+  touching anything."
+- **#26**: `infra/postgres/init.sql`'s `ALTER ROLE ... WITH PASSWORD`
+  statements only ever run via Postgres's own
+  `docker-entrypoint-initdb.d` mechanism, which Postgres itself only
+  invokes against a brand-new, empty data directory. Restarting a real
+  Postgres container with a *rotated*
+  `POSTGRES_OWNER_PASSWORD`/`POSTGRES_APP_PASSWORD` against its
+  *existing* volume left the role's real password completely
+  unchanged -- the new password failed to authenticate, the old one
+  still worked.
+
+**Decision**: added `postgres_data_exists()` (true if a `postgres`
+container has ever been created for this compose project -- `ps -aq`,
+stopped or running -- or its named volume already exists, scoped to
+this project's own name via `com.docker.compose.project`, not just the
+volume *key*, since an unrelated project can have a same-keyed volume)
+and skip the backup step entirely when it's false. Added
+`sync_role_passwords()`, which runs `ALTER ROLE ... WITH PASSWORD`
+against both roles, unconditionally, on *every* deploy (first or
+upgrade), reading the current `.env.prod` values that `deploy.sh` now
+`source`s into its own shell -- not just passed through via `--env-file`
+to `docker compose`. `deploy_tag()` now explicitly starts (`up -d
+--wait`) `postgres` first, runs the password sync, and only then runs
+the one-shot `migrate` job (which authenticates using those same, now
+guaranteed-current, passwords).
+
+**Verified end-to-end** with a real `deploy.sh` run (patched) against a
+scratch compose project (`docker-compose.prod.yml`'s real `postgres`
+service + stub `migrate`/`api`/`worker`/`web`/`widget`/`caddy`
+services, via `COMPOSE_FILE`/`ENV_FILE` overrides, see W4D-001): first
+invocation (nothing exists) logged "No existing postgres container or
+data volume found ... skipping the pre-deploy backup" and proceeded;
+re-running it against the now-existing volume, with the two passwords
+rotated in the env file, logged "Taking a pre-deploy backup..." (a real
+dump file appeared on disk) and "Syncing supportdesk_owner/
+supportdesk_app role passwords..." -- a direct `psql` connection
+afterward authenticated with the *new* password and failed with the
+*old* one.
+
+**Reason**: the smallest change that fixes both: a first deploy no
+longer needs `--skip-backup` to get past a backup step that was always
+going to fail anyway, and a password rotation in `.env.prod` now
+actually takes effect on a real redeploy, which is the only time an
+operator would ever change it.
+
+## W4D-004: `restore.sh` reassigns restored objects to `supportdesk_owner`
+
+**Context**: Codex finding #25 (PR #2). `pg_restore --no-owner`
+deliberately drops the dump's own `ALTER OWNER` statements, leaving
+every restored object owned by whoever ran the restore --
+`POSTGRES_SUPERUSER` here, not the app's migration role. Confirmed by
+actually restoring a real dump into a scratch database and checking
+`pg_tables`/`pg_class`: the restored table, its primary-key index, an
+explicit sequence and a view were all owned by `postgres`, not
+`supportdesk_owner`.
+
+**Decision**: tried the obvious one-liner, `REASSIGN OWNED BY
+<superuser> TO supportdesk_owner`, first -- it fails outright against a
+real restored database: `ERROR: cannot reassign ownership of objects
+owned by role postgres because they are required by the database
+system`, because the `plpgsql` language (an initdb-pinned object) is
+also "owned by postgres" in that database and `REASSIGN OWNED BY` has
+no way to exclude it. Instead, added a step after `pg_restore` that
+walks `pg_class` directly and reassigns only the restored *data*
+objects -- tables/partitioned tables/foreign tables (`ALTER TABLE ...
+OWNER TO`), sequences (`ALTER SEQUENCE`), views (`ALTER VIEW`),
+materialized views (`ALTER MATERIALIZED VIEW`) -- explicitly skipping
+anything that belongs to an extension (`pg_depend.deptype = 'e'`),
+which is exactly what trips up the blanket `REASSIGN OWNED BY` and also
+correctly leaves the `vector` extension's own objects superuser-owned,
+matching the normal (non-restore) bootstrap in `infra/postgres/
+init.sql`, which never reassigns the extension either.
+
+**Verified**: before the fix, all four restored object kinds (table,
+index, sequence, view) showed `postgres` as owner; after adding the
+reassignment step, all four showed `supportdesk_owner` (a table's index
+is reassigned automatically by `ALTER TABLE ... OWNER TO` -- confirmed
+directly, there's no separate `ALTER INDEX ... OWNER TO`), the `vector`/
+`plpgsql` extensions were untouched, and re-running the same step
+immediately afterward succeeded again with no error (idempotent). Also
+found and fixed along the way: psql's `-v name=value` / `:'name'`
+variable substitution does **not** apply inside a single `-c` command
+string (only `-f` scripts/stdin) -- confirmed by trying it directly and
+hitting `ERROR: syntax error at or near ":"` -- so the two role names
+are interpolated directly from shell variables instead, consistent
+with how every other role name in this script is already substituted.
+
+**Reason**: the targeted, `pg_depend`-aware reassignment is the only
+version of this fix that actually runs successfully against a real
+restored database; the blanket `REASSIGN OWNED BY` reads simpler but is
+provably wrong (it errors out every time, due to the pinned `plpgsql`
+object every database already has).
+
+## W4D-005: PR #11 Codex findings -- restore previous passwords on migrate failure, keep `migrate` non-root
+
+**Context**: Codex's review of this track's own PR #11 (W4D-002/
+W4D-003) found two real issues introduced by those two fixes
+themselves:
+
+1. **(P1)** `sync_role_passwords()` (W4D-003) runs *before* `migrate`,
+   unconditionally. If `.env.prod` rotated a password and `migrate`
+   then fails for an unrelated reason, `deploy_tag` correctly leaves
+   the *previous* deploy's `api`/`worker` containers running
+   untouched -- but by then Postgres's actual role password has
+   already changed, so those still-running containers' own
+   (unchanged) `DATABASE_URL`/`DATABASE_OWNER_URL` env no longer
+   authenticates for any *new* connection they make.
+2. **(P2)** W4D-002 removed the api/worker Dockerfile stages' static
+   `USER 10001`, relying on `docker-entrypoint.sh`'s own root-to-10001
+   privilege drop instead -- but `docker-compose.prod.yml`'s `migrate`
+   service overrides `entrypoint: ["alembic"]` directly, bypassing
+   `docker-entrypoint.sh` (and its privilege drop) entirely. Confirmed
+   directly: `docker run --rm --entrypoint id <api-image>` returned
+   `uid=0(root)` -- the one-shot migration job was about to start
+   running `alembic upgrade head` as root on every single deploy.
+
+**Decision**: (1) `deploy_tag()` now captures the password embedded in
+the *currently running* `api` container's own `DATABASE_URL`/
+`DATABASE_OWNER_URL` env (via `docker exec ... printf` + a `sed` URL
+parse) *before* calling `sync_role_passwords()`, empty on a first
+deploy (nothing running yet, nothing to protect). If `migrate` then
+fails, those captured password(s) are re-applied via `ALTER ROLE`
+before returning -- restoring Postgres to match what the untouched,
+still-running containers actually hold. (2) added `user: "10001:10001"`
+directly to `docker-compose.prod.yml`'s `migrate` service -- it never
+mounts `documents_data`, so it never needed the entrypoint's ownership
+fixup anyway, just the same non-root uid/gid.
+
+**Verified**: (1) ran the real, patched `deploy.sh` twice against a
+scratch project -- first deploy succeeds with password A; then rotated
+to password B in the env file, forced `migrate` to fail (swapped its
+stub command to `false`), ran deploy.sh again, and confirmed Postgres
+ends up back on password A afterward (the *still-running*, never-
+recreated `api` container's own embedded `DATABASE_OWNER_URL`,
+inspected directly, authenticated successfully; password B did not).
+(2) `docker run --rm --entrypoint alembic <api-image>` (no `user:`,
+reproducing the bug) ran as `uid=0`; the same invocation with `--user
+10001:10001` (matching the new compose `user:`) ran as
+`uid=10001(appuser)`.
+
+**Reason**: (1) is the only available fix given Postgres has no
+built-in dual-password/grace-period mechanism for `ALTER ROLE ...
+PASSWORD` -- the previous plaintext password isn't recoverable from
+Postgres itself (it only stores a SCRAM hash), so the still-running
+container's own env is the only remaining source of truth for what
+password it actually needs. (2) is the minimal, correct fix: `migrate`
+doesn't need the full entrypoint-script treatment, just the same
+non-root identity everything else in these images now has.
+
+## W4D-006: PR #11 Codex findings, round 2 -- start Postgres before backing up a surviving volume; reassign SECURITY DEFINER function ownership on restore
+
+**Context**: Codex's second review round on this track's own PR #11
+found two more real issues:
+
+1. **(P2)** `postgres_data_exists()` (W4D-003) correctly returns true
+   when a `postgres_data` volume survives a `docker compose down`
+   (without `-v`) even though the `postgres` *container* was removed
+   -- but the backup step then ran `backup.sh` (which needs an
+   already-running container to `docker compose exec` into) before
+   `deploy_tag()` had started Postgres at all, reproducing essentially
+   the same class of bug as #23 for this specific recovery path.
+   Confirmed directly: ran a real deploy, then `docker compose down`
+   (no `-v`) against the same stack, then redeployed -- the backup step
+   failed exactly as described.
+2. **(P2)** `restore.sh`'s W4D-004 reassignment only walked `pg_class`
+   (tables/sequences/views), missing SECURITY DEFINER functions --
+   specifically `resolve_api_key(text)` (`api/alembic/versions/
+   fcd2cbf6bc8a_..._row_level_security_and_auth_functions.py`, see
+   `docs/DECISIONS.md` D-001), created as `supportdesk_owner` by
+   Alembic. A SECURITY DEFINER function runs with its *owner's*
+   privileges, so after a restore left it owned by the restoring
+   superuser, this one narrow cross-tenant auth lookup would run with
+   full superuser privileges instead of `supportdesk_owner`'s. Confirmed
+   directly: created a matching function/table pair, dumped, restored
+   into a scratch database, and found the function owned by `postgres`.
+
+**Decision**: (1) when `postgres_data_exists()` says there's a backup
+to take, `deploy.sh` now explicitly runs `compose ... up -d --wait
+postgres` *before* calling `backup.sh` -- a no-op wait when Postgres is
+already running (the common case), and the actual fix when it had been
+`down`'d. (2) added a second `pg_proc` loop to `restore.sh`'s
+reassignment step, alongside the existing `pg_class` one, using
+`pg_get_function_identity_arguments` to build each function's full
+signature (needed for `ALTER FUNCTION/PROCEDURE ... OWNER TO` to
+resolve a specific overload) and the same extension-exclusion logic as
+the table/sequence/view loop.
+
+**Verified**: (1) deployed once (establishing real data), ran `docker
+compose down` (no `-v`, confirming the volume survives and the
+container doesn't), then redeployed -- the pre-deploy backup now
+succeeds (previously it would have aborted the same way #23 did). (2)
+created a `resolve_api_key`-shaped SECURITY DEFINER function owned by
+`supportdesk_owner`, restored a dump of it into a scratch database,
+confirmed it was owned by `postgres` before the fix and
+`supportdesk_owner` after (re-running the step immediately afterward is
+a no-op), with `GRANT EXECUTE` still intact (`supportdesk_app` could
+still call it) and the `vector`/`plpgsql`/`pgcrypto` extensions
+untouched.
+
+**Reason**: both are the minimal change that closes the exact gap
+Codex found, reusing the same patterns already established in
+W4D-003/W4D-004 (project-scoped existence check, `pg_depend`-aware
+ownership walk) rather than introducing a new approach for what's
+really the same class of bug.
+
+## W4D-007: PR #11 Codex finding, round 3 -- reassign restored enum/domain/range type ownership; a correction to W4D-004/006's own stated motivation
+
+**Context**: Codex's third review round found that `restore.sh`'s
+reassignment (W4D-004/W4D-006) walks `pg_class` and `pg_proc` but never
+`pg_type`, so standalone user-defined types -- e.g. the `handoff_status`
+enum (`api/alembic/versions/
+f6ec84abd732_phase5_handoff_columns_and_vault_entries.py`) -- stay
+owned by the restoring superuser after a restore. Codex's stated
+reason: the existing migration's `downgrade()` runs `DROP TYPE IF
+EXISTS handoff_status` as `supportdesk_owner`, which it claimed would
+fail with "must be owner of type ...".
+
+**Decision**: added a third loop to the same reassignment step, over
+`pg_type` (`typtype IN ('e', 'd', 'r')` -- enum/domain/range; a table's
+own implicit row type, `typtype = 'c'`, is deliberately excluded, since
+it already follows its table automatically via the `pg_class` loop,
+same as an index), with the same extension-exclusion logic as the
+other two loops.
+
+**Important correction, found while verifying this (and, in hindsight,
+also relevant to W4D-004/W4D-006)**: tested the *specific* failure
+Codex described -- restored a database with `handoff_status` left
+owned by `postgres`, then ran `DROP TYPE IF EXISTS handoff_status` (and
+separately `DROP TABLE`) as `supportdesk_owner`, *without* this
+reassignment applied -- and both succeeded. Dug further with a
+from-scratch, completely unrelated pair of non-superuser roles (a
+database owned by one, an object owned by the other, no grants, no
+role membership between them): the *database owner* could still
+`DROP`/`ALTER OWNER` the other role's object. This is a genuine,
+reproducible PostgreSQL 16 behavior -- the database owner has implicit
+rights over every object in their own database, not just the ones they
+individually own -- not a misconfiguration specific to this schema.
+So the specific "migration fails" failure mode in all three
+reassignment findings (#25, and this one) does not actually reproduce:
+Alembic (running as `supportdesk_owner`, always this database's owner
+per `infra/postgres/init.sql`'s `ALTER DATABASE ... OWNER TO
+supportdesk_owner`) can already `DROP`/`ALTER` a `postgres`-owned table
+or type without the reassignment step.
+
+**The reassignment step is kept anyway**, for reasons the "migration
+fails" framing undersold: (1) it is still necessary for the
+SECURITY-DEFINER-function case (W4D-004's actual, separately-verified
+motivation) -- a SECURITY DEFINER function's *execution* privileges
+come from its owner, which database-owner DROP rights have no bearing
+on. (2) leaving data objects permanently owned by the bootstrap
+superuser after every restore is still a real, independent correctness/
+consistency problem even though it doesn't break Alembic specifically:
+it silently violates this codebase's own stated invariant
+(`infra/postgres/init.sql`: "supportdesk_owner... owns every table")
+and the ownership would stay inconsistent across unrelated future
+tooling/backups that might assume it.
+
+**Reason**: the fix itself is cheap, idempotent and already verified
+correct, so there's no reason to skip it over a technicality -- but the
+specific rationale Codex (and this track's own two earlier entries)
+gave for *why* it matters doesn't hold up under direct testing, and
+that's worth recording accurately rather than repeating an unverified
+claim as fact.
+
+## W4D-008: PR #11 Codex finding, round 4 -- dispatch aggregates to `ALTER AGGREGATE` in restore.sh
+
+**Context**: Codex's fourth review round found that the `pg_proc`
+reassignment loop (W4D-006) sends every non-procedure row to `ALTER
+FUNCTION`, but an aggregate (`CREATE AGGREGATE`, `prokind = 'a'`) has
+its own documented `ALTER AGGREGATE` command. This project has no
+aggregates today, but the dispatch logic itself was still wrong for
+one it might ever have.
+
+**Decision**: added an explicit `prokind = 'a'` branch using `ALTER
+AGGREGATE %I.%I(%s) OWNER TO %I`, alongside the existing `'p'`
+(procedure) and function/default branches.
+
+**Tested the specific claim directly** (same as W4D-007): created a
+real aggregate (`CREATE AGGREGATE agg_concat(text) (...)`) owned by
+`supportdesk_owner`, restored a dump of it with ownership reset to
+`postgres`, and ran `ALTER FUNCTION agg_concat(text) OWNER TO
+supportdesk_owner` against it directly -- it succeeded, not the "DO
+block fails" error Codex described. This project's actual Postgres
+image (`mirror.gcr.io/pgvector/pgvector:pg16`, PostgreSQL 16.16)
+apparently accepts `ALTER FUNCTION` on an aggregate without complaint.
+Added the `ALTER AGGREGATE` branch anyway -- it's the documented,
+correct command for this object kind regardless of whether this one
+Postgres build happens to also accept the other spelling, costs
+nothing, and is verified working (`ALTER AGGREGATE agg_concat(text)
+OWNER TO supportdesk_owner` succeeded and the catalog reflects the new
+owner).
+
+**Reason**: matching PostgreSQL's own documented command for each
+object kind is the more future-proof choice even where today's exact
+image happens to tolerate the "wrong" one -- but, as with W4D-007,
+worth recording that the specific failure mode claimed wasn't
+reproducible here, rather than asserting it without having checked.
+
+## W4D-009: PR #11 Codex finding, round 5 -- restore previous passwords on a rollout failure too, not just migrate
+
+**Context**: Codex's fifth review round found that W4D-005's password-
+restore protection only covered `migrate` failing; `deploy_tag()`'s
+final `compose ... up -d --remove-orphans --no-deps api worker web
+widget caddy` had its own exit status completely unchecked. If *that*
+command fails partway (some services recreated, others not), any
+pre-existing container left behind is in exactly the same bind as the
+migrate-failure case: still running on its old, pre-rotation
+credentials, which Postgres no longer accepts.
+
+**Decision**: factored the existing "restore previous password(s) if
+any were captured" logic into `restore_previous_passwords_if_captured()`
+and call it from both failure paths -- `migrate` failing (unchanged
+behavior) and the final rollout command failing (new). The rollout
+command's exit status is now checked the same way `migrate`'s already
+was.
+
+**Verified**: ran the real `deploy.sh` against a scratch project --
+first deploy with password A; then rotated to password B, pointed the
+`api` service at a nonexistent image (a real, reproducible rollout
+failure -- `docker compose up -d` genuinely fails with a nonzero exit
+when an image can't be pulled, confirmed directly, unlike a container
+that starts and then crashes, which `up -d` does not wait to catch)
+and redeployed. `deploy.sh` logged "Rolling restart FAILED" and
+"Restoring the still-running (untouched) containers' previous role
+password(s)...", and the pre-existing, never-recreated `api`
+container's own embedded password (A) worked again afterward while the
+rotated password (B) did not.
+
+**Reason**: the same gap W4D-005 closed for one failure path in
+`deploy_tag()`, closed for the other -- factoring the shared logic
+instead of duplicating the `if` block keeps both paths behaving
+identically by construction rather than by two copies staying in
+sync.
+
+## W4D-010: PR #11 Codex finding, round 6 -- don't blindly restore a password across a genuinely split partial rollout
+
+**Context**: Codex's sixth review round found a gap in W4D-009's own
+fix: a partial rollout can leave *some* of `api`/`worker` recreated
+with the new password already baked in, alongside others never
+touched -- blindly restoring the pre-deploy password (W4D-009) would
+break whichever container *did* get recreated. Confirmed this is a
+real, reachable Docker Compose behavior, not a hypothetical: forcing
+one service in a multi-service `up -d` to hit a real port conflict at
+container *start* (after its image pull already succeeded) left one
+sibling service already `Up` while another sibling was only `Created`
+(interrupted by the failure) -- a genuine split, not an all-or-nothing
+outcome. (A pull-time failure, by contrast, *is* all-or-nothing --
+confirmed separately that Compose aborts before creating *any*
+container when an image can't be pulled at all.)
+
+**Decision**: `capture_running_password()` now takes a service name
+parameter (previously hardcoded to `api`). The restore step
+(renamed in spirit, still `restore_previous_passwords_if_captured()`)
+re-checks both `api`'s and `worker`'s *current*, post-failure embedded
+password rather than assuming every container still holds the
+pre-deploy one. Since both services get the exact same `${ENV_FILE}`
+snapshot from the one `up` invocation, a real recreation only ever
+produces two possible outcomes for the pair: both still hold the old
+password, or both now hold the identical new one -- never two
+different new values. If they still agree with each other (whichever
+value that is), Postgres is synced to that single, confirmed-shared
+value. If they disagree, this is a genuine split that no single
+`ALTER ROLE` can fix safely -- the function logs a specific warning
+naming the situation and pointing at `docs/RUNBOOK.md`, and leaves
+Postgres's password untouched rather than guessing.
+
+**Verified** the "agree" path end-to-end with a real `deploy.sh` run
+(rotated password + a port conflict that aborted the whole rollout
+before any container actually reached a running state -- both api and
+worker ended up agreeing on the *old* value, since neither was actually
+serving on the new one, and `deploy.sh` restored accordingly).
+Verified the "disagree" path by directly exercising the same function
+(extracted unchanged from `deploy.sh`) against a hand-constructed split
+state -- `api` independently recreated and actually running on the new
+password (with Postgres already synced to it), `worker` still running
+on the old one -- and confirmed it logs the warning and leaves
+Postgres's password on the new value (neither blindly reverted nor
+otherwise touched), verified directly against Postgres over the network
+both before and after the call.
+
+**Reason**: this closes the actual remaining gap in W4D-009 without
+pretending a bash script can safely auto-resolve every partial-rollout
+interleaving -- surfacing a genuine split loudly, rather than guessing
+and risking breaking whichever container happens to be the "wrong"
+guess, is the safer choice the existing `migrate`-failure paths already
+take elsewhere in this script (stop and report, don't guess).
+
+## W4D-011: PR #11 Codex finding, round 7 -- read worker as a fallback source, and compare both passwords, not just the owner one
+
+**Context**: Codex's seventh review round found two remaining gaps in
+W4D-009/W4D-010's own logic, both real:
+
+1. The initial `prev_owner_pw`/`prev_app_pw` snapshot at the top of
+   `deploy_tag()` only ever read `api`. If `api` happened not to be
+   running yet (some unrelated, earlier problem) while `worker` still
+   was, both snapshots came back empty, and the restore step then
+   treated that the same as a genuine first deploy -- skipping
+   protection for a `worker` that actually needed it.
+2. The W4D-010 agreement check compared only the *owner* password
+   between `api`/`worker`, then applied `api`'s *app* password
+   unconditionally. If only `POSTGRES_APP_PASSWORD` were rotated (owner
+   password unchanged) and a failed rollout recreated `api` but not
+   `worker`, the owner-only comparison would call that "agreement" and
+   apply `api`'s new app password while `worker` was still running on
+   the old one -- exactly the kind of guess W4D-010 was meant to avoid,
+   just on the other credential.
+
+**Decision**: (1) the initial snapshot now tries `api` first and falls
+back to `worker` if empty. (2) the agreement check in
+`restore_previous_passwords_if_captured()` now compares *both* the
+owner and the app password between `api` and `worker`; it only
+converges Postgres onto a shared value when all four line up pairwise,
+otherwise it's the same "genuine split, don't guess" warning path
+W4D-010 already added.
+
+**Verified** both directly: (1) stopped and removed the `api`
+container entirely, leaving only `worker` running, and confirmed
+`capture_running_password(..., worker)` returns worker's real password
+while the `api` read comes back empty, exactly as the fallback needs.
+(2) recreated only `api` with a rotated *app* password while leaving
+`worker` on the old one (owner password unchanged the whole time, so
+the old owner-only check would have called this "agreement") and
+Postgres already synced to the new app password -- confirmed the
+updated check now warns instead of converging, and that Postgres's app
+password is left on the new value rather than guessed at.
+
+**Reason**: both are the same class of gap as W4D-009/W4D-010 --
+assuming a single, specific service's state tells the whole story about
+"what's actually running" -- closed by actually checking both services'
+real, current state instead of just one.
+
+## W4D-012: `$HOME` left as `/root` after `setpriv` broke every real `api` startup (merge-to-main regression, fix round 1)
+
+**Context**: W4D-002 (PR #11, merged, then reverted from `main`) was
+verified with an isolated chown/write smoke test of the `setpriv`
+mechanism only -- never a real `asyncpg` connection under the
+dropped-privilege uid. A real post-merge `docker compose up -d --build
+postgres redis api` crashed `api` on every single start:
+`PermissionError: [Errno 13] Permission denied:
+'/root/.postgresql/postgresql.key'`, inside asyncpg's own connection
+setup, before it ever reached Postgres.
+
+**Root cause**: `setpriv --reuid=10001 --regid=10001 --init-groups`
+drops uid/gid but never touches `$HOME`, which stays `/root`
+(inherited from the root context the entrypoint starts in, since
+neither Dockerfile stage sets a static `USER` any more -- see W4D-002).
+asyncpg's `_parse_connect_dsn_and_args`/`_dot_postgresql_path` always
+probes `$HOME/.postgresql/postgresql.key` for an optional client TLS
+cert, via `pathlib.Path.exists()`. Traced directly into `pathlib`'s own
+`exists()`: it swallows `FileNotFoundError`/`NotADirectoryError`
+(returns `False`) but does **not** swallow `PermissionError` -- it
+re-raises. Reproduced directly, outside any container: as a
+non-privileged, non-member uid, `Path('/root/.postgresql/x').exists()`
+raises `PermissionError` (can't even `stat` past `/root`, mode 700,
+owned by root), while `Path('/nonexistent/.postgresql/x').exists()`
+returns `False` with no exception at all.
+
+**Decision**: `entrypoint-common.sh`'s
+`fix_documents_ownership_and_drop_privileges()` now does `export
+HOME=/nonexistent` immediately before the `setpriv` re-exec, for both
+the `api` and `worker` paths (both source the same shared function).
+`/nonexistent` needs no directory to exist, be created, or stay
+writable -- nothing under the dropped-privilege uid ever needs to
+write there, and a missing path is exactly the case `Path.exists()`
+already handles cleanly.
+
+**Verified**: built the `api` image fresh and confirmed directly
+(`docker run --entrypoint /app/api/docker-entrypoint.sh ...`) that
+`$HOME` is `/nonexistent` and `pathlib.Path.home() / '.postgresql' /
+'postgresql.key'` resolves and `.exists()` returns `False` with no
+exception, as uid 10001. Re-ran the existing root-owned-
+`documents_data`-volume chown scenario end-to-end with `$HOME` now set
+-- still idempotent, still writes successfully. Then the actual
+regression check the revert was based on: brought up the real dev
+stack (`docker compose up -d postgres redis api`, not mocked) --
+`alembic upgrade head` ran for real over a live `asyncpg` connection,
+`api` reached Docker `healthy`, `GET /ready` reported
+`{"database":{"ok":true},"redis":{"ok":true}}`, and `docker top`
+confirmed the actual `uvicorn` process (not just `docker exec`, which
+runs as the image's configured user, root, separately from PID 1) runs
+as uid 10001. `worker`'s identical entrypoint logic was also confirmed
+directly (same `$HOME`/uid outcome) via the `base` build stage, since
+this sandbox still can't reach `download-r2.pytorch.org` to build the
+full `worker` image with torch.
+
+**Reason**: the narrowest fix that addresses the actual mechanism (an
+unset-but-inherited `$HOME`) rather than working around just this one
+symptom (e.g. disabling SSL client-cert probing specifically) --
+`/nonexistent` is the conventional, zero-footprint choice other
+minimal/system accounts already use for exactly this (no home
+directory, nothing to own or keep writable).
