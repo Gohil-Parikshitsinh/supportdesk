@@ -155,8 +155,43 @@ sync_role_passwords() {
     # using DATABASE_OWNER_URL, built from these same env vars, so the
     # role's real password has to already match before it does.
     log "Syncing supportdesk_owner/supportdesk_app role passwords from ${ENV_FILE}..."
-    compose "${tag}" exec -T postgres psql -U "${POSTGRES_SUPERUSER:-postgres}" -d "${POSTGRES_DB:-supportdesk}" -v ON_ERROR_STOP=1 -c \
-        "ALTER ROLE \"${POSTGRES_OWNER_USER:-supportdesk_owner}\" WITH PASSWORD '${POSTGRES_OWNER_PASSWORD}'; ALTER ROLE \"${POSTGRES_APP_USER:-supportdesk_app}\" WITH PASSWORD '${POSTGRES_APP_PASSWORD}';"
+    apply_role_passwords "${tag}" "${POSTGRES_OWNER_PASSWORD}" "${POSTGRES_APP_PASSWORD}"
+}
+
+apply_role_passwords() {
+    local tag="$1" owner_pw="$2" app_pw="$3"
+    local sql=""
+    [ -n "${owner_pw}" ] && sql+="ALTER ROLE \"${POSTGRES_OWNER_USER:-supportdesk_owner}\" WITH PASSWORD '${owner_pw}'; "
+    [ -n "${app_pw}" ] && sql+="ALTER ROLE \"${POSTGRES_APP_USER:-supportdesk_app}\" WITH PASSWORD '${app_pw}'; "
+    if [ -z "${sql}" ]; then
+        return 0
+    fi
+    compose "${tag}" exec -T postgres psql -U "${POSTGRES_SUPERUSER:-postgres}" -d "${POSTGRES_DB:-supportdesk}" -v ON_ERROR_STOP=1 -c "${sql}"
+}
+
+capture_running_password() {
+    # Codex finding on this PR's own W4D-003 commit: if a password
+    # rotation's `sync_role_passwords()` above succeeds but `migrate`
+    # then fails for an unrelated reason, `deploy_tag` intentionally
+    # leaves the *previous* deploy's api/worker containers running
+    # untouched -- but by then their in-container DATABASE_URL/
+    # DATABASE_OWNER_URL env (fixed at their own container creation
+    # time) no longer matches what Postgres will actually authenticate,
+    # since the ALTER ROLE above already ran. Reads the password
+    # actually embedded in the *currently running* `api` container's own
+    # ${2} env var (if any container exists yet -- empty, correctly, on
+    # a first deploy) so a migration failure can restore Postgres to
+    # match what that still-running container expects -- see
+    # deploy_tag()'s own `apply_role_passwords` call on migrate failure,
+    # below.
+    local tag="$1" env_var="$2"
+    local cid
+    cid="$(compose "${tag}" ps -q api 2>/dev/null | head -1)"
+    if [ -z "${cid}" ]; then
+        return 0
+    fi
+    docker exec "${cid}" sh -c "printf '%s' \"\${${env_var}:-}\"" 2>/dev/null \
+        | sed -E 's#^[A-Za-z0-9+.-]+://[^:/@]+:([^@]*)@.*$#\1#'
 }
 
 deploy_tag() {
@@ -169,10 +204,19 @@ deploy_tag() {
     compose "${tag}" pull --ignore-buildable 2>/dev/null || true
     log "Starting postgres..."
     compose "${tag}" up -d --wait postgres
+
+    local prev_owner_pw prev_app_pw
+    prev_owner_pw="$(capture_running_password "${tag}" DATABASE_OWNER_URL)"
+    prev_app_pw="$(capture_running_password "${tag}" DATABASE_URL)"
+
     sync_role_passwords "${tag}"
     log "Running migrations (one-shot 'migrate' job)..."
     if ! compose "${tag}" run --rm migrate; then
         log "Migration FAILED for ${tag} -- not touching running containers."
+        if [ -n "${prev_owner_pw}" ] || [ -n "${prev_app_pw}" ]; then
+            log "Restoring the still-running (untouched) containers' previous role password(s), since this deploy's password sync already changed them in Postgres..."
+            apply_role_passwords "${tag}" "${prev_owner_pw}" "${prev_app_pw}"
+        fi
         return 1
     fi
     log "Rolling restart: api, worker, web, widget, caddy..."
