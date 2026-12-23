@@ -1106,3 +1106,27 @@ upload, so this shipped past four rounds of review before the first
 full, fresh `make seed` after all merges caught it.
 
 **Verdict: PASS. Merging into `integration`.**
+
+## Final integration check on `integration` tip (all 6 PRs merged)
+
+Full live burst against a genuinely fresh stack built from `integration`'s
+actual final tip (`7897731`, before this entry's own commit): `docker
+compose down -v` + fresh `up -d` (all 8 services healthy) + `make seed`
+(3 tenants, 12 documents) -- all 12 documents reached `status=ready`
+(worker ingestion confirmed working end-to-end on the fixed non-root
+image). A real chat turn (`POST /v1/chat/messages`, a Kapda customer
+asking for a refund with real seed-grounded citations across 3
+documents) correctly escalated (`handed_off: true`, confidence 0.40 <
+0.60 threshold) via the real agent graph (guard -> route -> retrieve ->
+plan -> respond -> handoff, all real steps with real timestamps). Full
+handoff lifecycle over REST: claim -> reply -> resolve, each returning
+the expected state transition. Cross-tenant isolation: CareFirst's admin
+key got a 404 trying to claim Kapda's handoff, and an empty list from
+its own `GET /v1/handoffs`. `GET /v1/usage` totals matched the real turn
+exactly (1 conversation, 1 escalation, real token counts, by date).
+
+**`integration` now contains all four wave-2 tracks plus the post-merge
+eval wire-up plus the documents-volume fix, and is confirmed working
+end-to-end for the product's own core flow**: upload -> ingest ->
+real-time escalation -> human handoff -> resolution, with tenant
+isolation enforced throughout.
