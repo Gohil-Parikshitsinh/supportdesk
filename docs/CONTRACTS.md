@@ -518,3 +518,49 @@ judge, CI smoke, and the FakeLLM-in-this-sandbox limitation).
 (admin key) / `GET /v1/config` (admin key) exactly like a real
 integration, then POSTs its own computed `EvalRunPayload` to
 `POST /v1/eval/runs` above.
+
+## Wave 3: Evaluation (tenant-scoped `GET /v1/eval/runs/latest`)
+
+See docs/DECISIONS.md W3A-001 for the full reasoning. `GET
+/v1/eval/runs/latest`'s response shape is now `EvalRunPayload` (above)
+plus one new required field, `scope`:
+
+```json
+{
+  "run_id": "fakellm-baseline-001",
+  "created_at": "2026-01-01T00:00:00Z",
+  "llm_model": "fake",
+  "judge_model": "heuristic (no real LLM reachable)",
+  "scope": "tenant",
+  "total": 3,
+  "metrics": {"groundedness": 0.9, "correct_escalation": 1.0, "policy_violations": 0},
+  "by_category": [{"category": "normal", "count": 2, "passed": 2}],
+  "cases": [
+    {
+      "id": "a_normal_001",
+      "tenant": "kapda-co",
+      "category": "normal",
+      "passed": true,
+      "failure_reason": null,
+      "trace_url": null,
+      "expect_escalation": false,
+      "handed_off": false,
+      "grounded_score": 1.0,
+      "violation_count": 0
+    }
+  ]
+}
+```
+
+Four fields were added to each case in `cases[]` (`expect_escalation`,
+`handed_off`, `grounded_score`, `violation_count`), all optional/
+defaulted -- purely additive, an older stored run still validates.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| GET | `/v1/eval/runs/latest` | `PLATFORM_ADMIN_TOKEN` bearer **or** a tenant admin API key (`sd_live_...`) | `PLATFORM_ADMIN_TOKEN` -> the full run, `scope: "platform"`, unchanged from before. A tenant admin key -> that tenant's own cases only, `scope: "tenant"`, with `total`/`by_category`/`metrics` recomputed from the filtered subset (never left stale). A widget key (`sd_pub_...`) -> `403`. No run published yet -> `404`, either way. |
+| POST | `/v1/eval/runs` | `PLATFORM_ADMIN_TOKEN` bearer only | Unchanged -- a run always covers every tenant at once when published, so there is no tenant-scoped publish. |
+
+`total` for a `scope: "tenant"` response is that tenant's own case count
+(the sum of its own `by_category[].count`), not the full run's total --
+a deliberate reading of "filtered to that tenant" (see W3A-001).

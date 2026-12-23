@@ -32,6 +32,16 @@ services:
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set a real password in .env.prod}
       POSTGRES_DB: ${POSTGRES_DB:-supportdesk}
+      # Wave 3 (W3A-002): infra/postgres/init.sql now actually reads these
+      # to set supportdesk_owner/supportdesk_app's real Postgres role
+      # passwords -- previously hardcoded regardless of these vars (see
+      # docs/DECISIONS.md's "Open risk" entry and W3A-002). Required here
+      # with the same `:?` convention `api`/`worker`/`migrate` below
+      # already use for every other production secret; init.sql itself
+      # also fails fast (a RAISE EXCEPTION that aborts container startup)
+      # if either is unset, as a second, defense-in-depth guard.
+      POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set a real password in .env.prod}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set a real password in .env.prod}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro

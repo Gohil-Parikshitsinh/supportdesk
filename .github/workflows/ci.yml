@@ -73,6 +73,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
 
       - name: Bootstrap roles + pgvector extension
+        # Wave 3 (W3A-002): infra/postgres/init.sql now reads these two
+        # vars via psql's `\getenv` (and refuses to run without them) --
+        # see docs/DECISIONS.md W3A-002. Matches the literal passwords
+        # already hardcoded into this job's own DATABASE_URL/
+        # DATABASE_OWNER_URL above, so CI's behavior is unchanged.
+        env:
+          POSTGRES_OWNER_PASSWORD: supportdesk_owner
+          POSTGRES_APP_PASSWORD: supportdesk_app
         run: psql "postgresql://postgres:postgres@localhost:5432/supportdesk" -f infra/postgres/init.sql
 
       - name: Install uv
@@ -86,23 +94,31 @@ jobs:
       - name: Sync workspace dependencies
         run: uv sync --frozen
 
+      # Wave 3 (W3A-003, fix round 1): every `uv run` step below now
+      # passes `--frozen` too, not just this initial `uv sync`.
+      # `worker/pyproject.toml`'s `[tool.uv.sources]`/`[[tool.uv.index]]`
+      # (the CPU-only PyTorch wheel index) can't be resolved against
+      # `uv.lock` from a runner that can't reach download.pytorch.org --
+      # without `--frozen`, a bare `uv run` re-checks/re-resolves the
+      # lockfile against the workspace's declared sources first and fails
+      # outright, breaking every step below, not just a rebuild.
       - name: ruff (api)
-        run: cd api && uv run ruff check app tests
+        run: cd api && uv run --frozen ruff check app tests
 
       - name: ruff (worker)
-        run: cd worker && uv run ruff check worker
+        run: cd worker && uv run --frozen ruff check worker
 
       - name: mypy (api)
-        run: cd api && uv run mypy app
+        run: cd api && uv run --frozen mypy app
 
       - name: mypy (worker)
-        run: cd worker && uv run mypy worker
+        run: cd worker && uv run --frozen mypy worker
 
       - name: Run migrations
-        run: cd api && uv run alembic upgrade head
+        run: cd api && uv run --frozen alembic upgrade head
 
       - name: pytest
-        run: cd api && uv run pytest -v
+        run: cd api && uv run --frozen pytest -v
 
       # --- Phase 6: evaluation ---
       # api/tests/test_eval_smoke.py (the CI smoke subset) already ran as
@@ -112,13 +128,13 @@ jobs:
       # api/tests/ and so needs its own invocation -- see
       # eval/agent/README.md "Running the code".
       - name: eval/agent unit tests (metrics, policy checker)
-        run: cd api && uv run pytest ../eval/agent/tests -v
+        run: cd api && uv run --frozen pytest ../eval/agent/tests -v
 
       - name: openapi.json is up to date
         run: |
           cd api
           cp openapi.json /tmp/openapi.committed.json
-          uv run python scripts/export_openapi.py
+          uv run --frozen python scripts/export_openapi.py
           diff -u /tmp/openapi.committed.json openapi.json || {
             echo "::error::api/openapi.json is stale. Run 'make gen-api' and commit the result."
             exit 1
