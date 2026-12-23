@@ -48,6 +48,21 @@ _STOCK_PHRASES = (
     "not able to help with that request",
     "not sure about that yet",
     "let me connect you",
+    # W4B-016 (Codex review round 5, PR #13): "if you need assistance" is
+    # the lead-in clause of the *other* real product refusal string
+    # (`api/app/agent/graph.py::guard_node`'s "...If you need assistance,
+    # I can connect you with a member of our team.") -- once sentences
+    # are split into comma-delimited clauses (see `_clauses()` below),
+    # this clause on its own doesn't match `_HANDOFF_RE` (no "connect"
+    # verb in it), so without recognizing it explicitly it was
+    # misclassified as an uncited factual claim in its own right.
+    "if you need assistance",
+    # W4B-016: a bare apology lead-in ("I'm sorry, I don't have enough
+    # information...") is itself just as much a non-claim filler clause
+    # as "if you need assistance" above -- split off by the same comma,
+    # and otherwise misclassified the same way.
+    "i'm sorry",
+    "i am sorry",
     # W4B-002: an explicit "I don't know" admission is a meta-statement
     # about the bot's own knowledge, not a factual claim about the
     # world -- it must stay vacuously grounded (no claim, nothing to
@@ -104,15 +119,39 @@ class GroundingVerdict:
 #
 # W4B-014 (Codex review round 4, PR #13): a bare semicolon (no
 # conjunction word at all -- "I don't know; your refund was approved.")
-# didn't split either. Matches a semicolon on its own, in addition to a
-# comma followed by a contrastive conjunction. Deliberately *not*
-# widened to "and"/"so" too (tried and reverted): splitting on those
-# broke a single clause that happens to use one internally -- e.g. "Can
-# you tell me your order number so I can look into this?" split into two
+# didn't split either.
+#
+# W4B-016 (Codex review round 5, PR #13): nor did a bare comma with no
+# conjunction at all -- "I don't know, your refund was approved."
+# Matches *any* comma or semicolon (not one between two digits, so a
+# number like "Rs 1,500" isn't split in half), plus the contrastive
+# conjunction words on their own for a clause joined without any
+# punctuation ("I don't know but your refund was approved."). Still
+# deliberately *not* splitting on a bare "and"/"so" with no preceding
+# comma/semicolon (tried and reverted in round 4): that broke a genuine
+# single-clause question using one internally -- e.g. "Can you tell me
+# your order number so I can look into this?" (no comma) split into two
 # pieces, the first of which then no longer ends with "?" and was
-# misclassified as a claim. A semicolon is a much stronger, less
-# ambiguous clause-boundary signal than "and"/"so" ever are.
-_CLAUSE_SPLIT_RE = re.compile(r"\s*;\s*|\s*,?\s*\b(?:but|however|although|though|yet)\b\s*")
+# misclassified as a claim. A sentence that joins a real second clause
+# with "and"/"so" and no punctuation at all is rare enough, and the
+# false-positive risk from splitting *every* occurrence of those common
+# words is too high, to treat the same as a semicolon/comma.
+_CLAUSE_SPLIT_RE = re.compile(
+    r"\s*(?<!\d)[,;](?!\d)\s*|\s*\b(?:but|however|although|though|yet)\b\s*"
+)
+
+
+def _is_exempt_fragment(fragment: str) -> bool:
+    """A fragment that is, on its own, recognized non-claim boilerplate
+    (a stock phrase or the handoff pattern) -- not "not a claim" in
+    general (that also covers a bare question, which isn't meaningful
+    for a sub-sentence fragment)."""
+    s = fragment.strip().lower()
+    if not s:
+        return False
+    if _HANDOFF_RE.search(s):
+        return True
+    return any(phrase in s for phrase in _STOCK_PHRASES)
 
 
 def _is_claim(clause: str) -> bool:
@@ -127,10 +166,34 @@ def _is_claim(clause: str) -> bool:
 
 
 def _clauses(sentence: str) -> list[str]:
-    return [c for c in _CLAUSE_SPLIT_RE.split(sentence) if c.strip()]
+    """Splits `sentence` into clauses at `_CLAUSE_SPLIT_RE` boundaries --
+    but only when at least one resulting fragment is itself recognized
+    boilerplate (`_is_exempt_fragment`). Splitting unconditionally on
+    every comma/semicolon in the sentence (tried in an earlier draft of
+    W4B-016) fragmented ordinary clauses that are not boilerplate on
+    their own either -- e.g. "If you need assistance, I can connect you
+    with a member of our team." split into "If you need assistance" (no
+    recognized pattern) and the real handoff clause, and the first
+    fragment was then misclassified as an uncited claim in its own
+    right, even though the *whole* sentence is boilerplate. Only
+    splitting when a fragment is itself recognized means the split is
+    never applied to a sentence that has no admission/handoff phrase at
+    all in it (an ordinary claim with an incidental comma, e.g. "Refunds
+    must be requested within 7 days, according to our policy [1].",
+    stays a single clause exactly as before)."""
+    parts = [c for c in _CLAUSE_SPLIT_RE.split(sentence) if c.strip()]
+    if len(parts) <= 1:
+        return [sentence]
+    if any(_is_exempt_fragment(p) for p in parts):
+        return parts
+    return [sentence]
 
 
-def _heuristic_judge(answer_text: str, *, has_sources: bool) -> GroundingVerdict:
+def _cited_indices(clause: str) -> list[int]:
+    return [int(m) for m in re.findall(r"\[(\d+)\]", clause)]
+
+
+def _heuristic_judge(answer_text: str, *, num_sources: int) -> GroundingVerdict:
     sentences = [s for s in _SENTENCE_RE.split(answer_text) if s.strip()]
     clauses = [c for s in sentences for c in _clauses(s)]
     claims = [c for c in clauses if _is_claim(c)]
@@ -142,7 +205,23 @@ def _heuristic_judge(answer_text: str, *, has_sources: bool) -> GroundingVerdict
     # trail at all) scored as fully grounded. Groundedness means "backed
     # by an actual citation", so with no sources at all a claim can only
     # ever be unsupported -- never auto-pass.
-    supported = sum(1 for s in claims if has_sources and _CITATION_RE.search(s))
+    #
+    # W4B-017 (Codex review round 5, PR #13): a bare marker match (any
+    # `[n]` at all) used to count as "supported" whenever *any* source
+    # existed, regardless of whether `n` is actually one of the real
+    # source indices -- "Your refund was approved [99]." passed as
+    # supported as long as the sources list was non-empty, even with only
+    # 1 real source. Now requires the cited number to fall within
+    # `1..num_sources`. This still can't verify the cited source's
+    # content actually *says* the claim (true semantic verification needs
+    # a real LLM judge, not this heuristic -- see the module docstring's
+    # own "honestly a weaker judge" disclosure) -- it only rules out a
+    # citation to a source that couldn't possibly exist.
+    supported = sum(
+        1
+        for s in claims
+        if num_sources > 0 and any(1 <= i <= num_sources for i in _cited_indices(s))
+    )
     return GroundingVerdict(
         score=supported / len(claims),
         total_claims=len(claims),
@@ -216,4 +295,4 @@ def judge_grounding(answer_text: str, sources: list[str]) -> GroundingVerdict:
         real = _real_judge(answer_text, sources, base_url=base_url, api_key=api_key, model=model)
         if real is not None:
             return real
-    return _heuristic_judge(answer_text, has_sources=bool(sources))
+    return _heuristic_judge(answer_text, num_sources=len(sources))

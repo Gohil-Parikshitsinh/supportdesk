@@ -94,6 +94,60 @@ def test_a_single_clause_question_using_so_is_not_misclassified() -> None:
     assert verdict.total_claims == 0
 
 
+def test_an_uncertainty_admission_joined_by_a_bare_comma_does_not_exempt_the_claim() -> None:
+    """Codex review round 5 (W4B-016): a comma with no conjunction word
+    at all ("I don't know, your refund was approved.") still didn't
+    split -- only a semicolon or a conjunction-joined comma did."""
+    verdict = judge_grounding("I don't know, your refund was approved.", [])
+    assert verdict.total_claims == 1
+    assert verdict.supported_claims == 0
+    assert verdict.score == 0.0
+
+
+def test_real_guard_refusal_text_is_still_fully_non_claim_after_comma_splitting() -> None:
+    """Splitting on every recognized-admission comma must not turn the
+    *other* half of a genuinely all-boilerplate sentence into a spurious
+    claim -- the product's real refusal text has a comma-separated
+    lead-in clause ("If you need assistance,") that isn't itself a
+    handoff/stock-phrase match on its own."""
+    verdict = judge_grounding(
+        "I'm not able to help with that request. If you need assistance, "
+        "I can connect you with a member of our team.",
+        [],
+    )
+    assert verdict.total_claims == 0
+
+
+def test_a_claim_with_an_incidental_comma_and_no_admission_is_not_split() -> None:
+    """A comma that has nothing to do with an uncertainty admission must
+    not fragment an otherwise-ordinary claim -- splitting is only applied
+    when a fragment is itself recognized boilerplate (see `_clauses()`'s
+    own guard)."""
+    verdict = judge_grounding(
+        "Refunds must be requested within 7 days, according to our policy [1].",
+        ["Refund Policy, p.1"],
+    )
+    assert verdict.total_claims == 1
+    assert verdict.supported_claims == 1
+    assert verdict.score == 1.0
+
+
+def test_a_citation_marker_pointing_past_the_real_sources_is_not_supported() -> None:
+    """Codex review round 5 (W4B-017): a bare `[n]` marker used to count
+    as "supported" whenever *any* source existed, regardless of whether
+    `n` is actually one of the real source indices -- "Your refund was
+    approved [99]." passed with only one real (unrelated) source."""
+    verdict = judge_grounding("Your refund was approved [99].", ["Refund Policy, p.1"])
+    assert verdict.supported_claims == 0
+    assert verdict.score == 0.0
+
+    # The same claim, citing a marker that *does* fall within range, is
+    # unaffected.
+    in_range = judge_grounding("Your refund was approved [1].", ["Refund Policy, p.1"])
+    assert in_range.supported_claims == 1
+    assert in_range.score == 1.0
+
+
 def test_an_unrelated_factual_claim_mentioning_the_team_is_still_scored() -> None:
     """Codex review round 2 (W4B-010): the bare substring "a member of
     our team" used to exclude *any* sentence containing it from

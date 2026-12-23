@@ -2670,3 +2670,57 @@ roughly one fetch's worth of latency regardless of citation count. Test:
 test_sources_for_grounding_fetches_multiple_citations_concurrently`
 (5 citations each delayed 0.3s; asserts total elapsed stays under
 2x one delay -- fails pre-fix at ~1.5s, the serial sum).
+
+## W4B-016/W4B-017: PR #13 Codex review round 5 (on this track's own PR)
+
+**Context**: a fifth `@codex review` pass on PR #13, two more valid
+findings.
+
+**W4B-016** (`eval/agent/judge.py`): round 4's clause splitter still
+didn't split a bare comma with no conjunction word at all -- "I don't
+know, your refund was approved." stayed one clause, exempted wholesale.
+**Fixed**: `_CLAUSE_SPLIT_RE` now matches any comma or semicolon (not
+one between two digits, so "Rs 1,500" isn't split in half). This alone
+regressed two real product strings once tried: the guard refusal's
+"...If you need assistance, I can connect you with a member of our
+team." split into "If you need assistance" (no recognized pattern on
+its own) and the real handoff clause, misclassifying the first fragment
+as an uncited claim even though the *whole* sentence is boilerplate; the
+same happened to "I'm sorry," as a lead-in to an uncertainty admission.
+**Decision, in two parts**:
+1. `_clauses()` now only actually applies a split when at least one
+   resulting fragment is itself recognized boilerplate
+   (`_is_exempt_fragment`) -- an ordinary claim with an incidental comma
+   and no admission/handoff phrase anywhere in it (e.g. "Refunds must be
+   requested within 7 days, according to our policy [1].") is never
+   fragmented at all, exactly as before.
+2. Added `"if you need assistance"` and `"i'm sorry"`/`"i am sorry"` to
+   `_STOCK_PHRASES` -- both are lead-in clauses of the product's own two
+   real canned strings (`app/agent/graph.py::guard_node`'s refusal,
+   and the general "I'm sorry, I don't have enough information..."
+   phrasing already in `judge_agreement.py`'s own fixtures), not
+   open-ended guesses at arbitrary filler.
+
+Tests: `eval/agent/tests/test_judge.py::
+test_an_uncertainty_admission_joined_by_a_bare_comma_does_not_exempt_the_claim`
+(fails pre-fix), `test_real_guard_refusal_text_is_still_fully_non_claim_after_comma_splitting`
+and `test_a_claim_with_an_incidental_comma_and_no_admission_is_not_split`
+(regression guards for the two ways the first, unguarded draft of this
+fix broke). Re-ran `judge_agreement.py` after each step; settled back at
+0.9333/30 (same two pre-existing disagreements, no new ones).
+
+**W4B-017** (`eval/agent/judge.py`): `_heuristic_judge` counted a claim
+as "supported" whenever *any* bracket marker `[n]` appeared in it and
+*any* source existed at all, never checking that `n` is actually one of
+the real source indices -- `"Your refund was approved [99]."` passed as
+supported with only one unrelated real source. **Fixed**: `_heuristic_
+judge` now takes `num_sources: int` (not just a `has_sources: bool`) and
+only counts a marker as supported when its cited number falls within
+`1..num_sources`. This does **not** verify the cited source's content
+actually *says* the claim (true semantic verification needs a real LLM
+judge -- the heuristic has no NLP of its own, per this module's own
+"honestly a weaker judge" disclosure, unchanged since before W4B-003);
+it only rules out citing a source that couldn't possibly exist. Test:
+`eval/agent/tests/test_judge.py::
+test_a_citation_marker_pointing_past_the_real_sources_is_not_supported`
+(fails pre-fix).
