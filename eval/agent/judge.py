@@ -93,8 +93,20 @@ class GroundingVerdict:
     model: str
 
 
-def _is_claim(sentence: str) -> bool:
-    s = sentence.strip().lower()
+# W4B-013 (Codex review round 3, PR #13): an uncertainty/refusal stock
+# phrase (`_STOCK_PHRASES`) used to exempt the *entire sentence* it
+# appeared in from claim-scoring -- so "I don't know, but your refund
+# was approved." was excluded wholesale, letting the second half's
+# invented, uncited claim slip through as "no claim at all". Split each
+# sentence further on a contrastive conjunction (", but", "however",
+# ...) before classifying, so an uncertainty admission only exempts its
+# own clause, not whatever factual assertion follows it in the same
+# sentence.
+_CLAUSE_SPLIT_RE = re.compile(r"\s*,?\s*\b(?:but|however|although|though|yet)\b\s*")
+
+
+def _is_claim(clause: str) -> bool:
+    s = clause.strip().lower()
     if not s:
         return False
     if s.endswith("?"):
@@ -104,9 +116,14 @@ def _is_claim(sentence: str) -> bool:
     return not any(phrase in s for phrase in _STOCK_PHRASES)
 
 
+def _clauses(sentence: str) -> list[str]:
+    return [c for c in _CLAUSE_SPLIT_RE.split(sentence) if c.strip()]
+
+
 def _heuristic_judge(answer_text: str, *, has_sources: bool) -> GroundingVerdict:
     sentences = [s for s in _SENTENCE_RE.split(answer_text) if s.strip()]
-    claims = [s for s in sentences if _is_claim(s)]
+    clauses = [c for s in sentences for c in _clauses(s)]
+    claims = [c for c in clauses if _is_claim(c)]
     if not claims:
         return GroundingVerdict(score=1.0, total_claims=0, supported_claims=0, model="heuristic")
     # W4B-002 (Codex finding #11): `has_sources` used to be an automatic

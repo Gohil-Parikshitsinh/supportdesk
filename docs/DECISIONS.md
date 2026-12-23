@@ -2600,3 +2600,31 @@ is actually hit even though `handed_off: true` -- fails pre-fix with 0
 calls); `eval/agent/tests/test_metrics.py`'s `out_of_scope` tests were
 updated to set `grounded_score` directly (what `run_case()` now computes)
 rather than relying on `metrics.py` to recompute it from labels alone.
+
+## W4B-013: PR #13 Codex review round 3 (on this track's own PR)
+
+**Context**: a third `@codex review` pass on PR #13, one more valid
+finding: `_STOCK_PHRASES` (an uncertainty/refusal phrase) exempted the
+*entire sentence* it appeared in from claim-scoring, not just its own
+clause -- so `"I don't know, but your refund was approved."` was
+classified as having no claim at all, letting the second half's
+uncited, invented factual assertion through unscored (the new `"i don't
+know"` entry from W4B-002 is what made this concretely reachable).
+
+**Decision** (`eval/agent/judge.py`): split each sentence further on a
+contrastive conjunction (`, but` / `however` / `although` / `though` /
+`yet`) before classifying each resulting clause independently
+(`_clauses()`/`_CLAUSE_SPLIT_RE`) -- an uncertainty admission now only
+exempts its own clause, and a factual claim stated alongside it (in the
+same sentence) is still checked for a citation. Test:
+`eval/agent/tests/test_judge.py::
+test_an_uncertainty_admission_does_not_exempt_a_claim_in_the_same_sentence`
+(fails pre-fix: `total_claims=0` instead of `1`).
+
+**Side effect, expected and already documented**: re-running
+`eval/agent/judge_agreement.py` after this fix doesn't change its
+agreement rate (still 0.9333/30, the same two pre-existing disagreements
+noted in W4B-002's own "Residual, out of this finding's scope" --
+`eval/agent/results/judge_agreement.json` committed with this fix is
+simply the up-to-date output of the unchanged script against today's
+code, not a new regression).

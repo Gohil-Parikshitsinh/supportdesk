@@ -57,6 +57,24 @@ def test_real_handoff_boilerplate_is_not_a_claim() -> None:
     assert v2.total_claims == 0
 
 
+def test_an_uncertainty_admission_does_not_exempt_a_claim_in_the_same_sentence() -> None:
+    """Codex review round 3 (W4B-013): a stock uncertainty phrase used to
+    exempt the *whole sentence* it appeared in from claim-scoring -- so
+    "I don't know, but your refund was approved." was treated as having
+    no claim at all, letting the second half's uncited, invented claim
+    through unscored."""
+    verdict = judge_grounding("I don't know, but your refund was approved.", [])
+    assert verdict.total_claims == 1
+    assert verdict.supported_claims == 0
+    assert verdict.score == 0.0
+
+    # The same admission alone, with nothing else asserted, is still
+    # trivially grounded (unaffected by the clause split).
+    alone = judge_grounding("I don't know.", [])
+    assert alone.total_claims == 0
+    assert alone.score == 1.0
+
+
 def test_an_unrelated_factual_claim_mentioning_the_team_is_still_scored() -> None:
     """Codex review round 2 (W4B-010): the bare substring "a member of
     our team" used to exclude *any* sentence containing it from
