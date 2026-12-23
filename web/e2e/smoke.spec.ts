@@ -114,6 +114,35 @@ test.describe('SupportDesk smoke flow', () => {
     })
   }
 
+  test('claim and resolve a handoff at 375px width (item 17, Wave 4 Codex finding PR #7)', async ({ page }) => {
+    // Regression test: the Claim/Resolve actions used to live only in
+    // `CustomerPanel`'s column, which is `hidden` below the `lg`
+    // breakpoint -- a touch/mobile user had no visible/clickable way to
+    // act on a handoff at all. `HandoffDetail`'s header now carries the
+    // same actions, shown only below `lg` (`lg:hidden`) so there's never
+    // more than one accessible "Claim"/"Resolve" button on screen.
+    await page.setViewportSize({ width: 375, height: 812 })
+    await signIn(page)
+    await page.goto('/handoffs')
+
+    const customer = await page.locator('button p.font-medium').first().innerText()
+
+    const claimButton = page.getByRole('button', { name: /^claim$/i })
+    await expect(claimButton).toHaveCount(1)
+    await expect(claimButton).toBeVisible()
+    await claimButton.click()
+
+    const resolveButton = page.getByRole('button', { name: /^resolve$/i })
+    await expect(resolveButton).toHaveCount(1)
+    await expect(resolveButton).toBeVisible()
+    await resolveButton.click()
+
+    // Resolving moves it out of "Waiting" into "Resolved".
+    await expect(page.getByText(customer)).toHaveCount(0, { timeout: 10_000 })
+    await page.getByRole('button', { name: 'Resolved' }).click()
+    await expect(page.getByText(customer)).toBeVisible()
+  })
+
   test('chat playground streams a reply with a citation', async ({ page }) => {
     await signIn(page)
     await page.goto('/playground')

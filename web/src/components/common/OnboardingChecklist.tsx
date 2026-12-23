@@ -7,13 +7,36 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { useActiveConfig } from '@/hooks/useConfig'
+import { useAuth } from '@/hooks/useAuth'
 import { useConversations } from '@/hooks/useConversations'
 import { useDocuments } from '@/hooks/useDocuments'
 import { useTools } from '@/hooks/useTools'
 import { cn } from '@/lib/utils'
 
+// W4C-005 (item 21, Wave 4 Codex finding PR #3): these used to be plain
+// global keys -- dismissing the checklist (or ticking "I've installed
+// it") as one tenant also, incorrectly, dismissed/ticked it for every
+// other tenant signed into on the same browser (most visibly via
+// `DemoTenantSwitcher`, which flips tenants without signing out, but
+// also true for anyone with more than one real tenant's admin key).
+// Scoped per tenant below by the signed-in `apiKey` itself (`useAuth`) --
+// already the stable per-tenant identifier this whole dashboard's
+// "signed in" model is built on (see `docs/DECISIONS.md` P3-006/
+// `getStoredApiKey`), available synchronously with no extra request.
+// It's a credential, but one already sitting in this same browser's
+// `sessionStorage` in plaintext (`src/api/client.ts`) -- putting it in a
+// `localStorage` *key name* (never its value) doesn't expose anything a
+// same-origin script/devtools session couldn't already read directly.
 const DISMISSED_KEY = 'supportdesk.onboardingDismissed'
 const WIDGET_INSTALLED_KEY = 'supportdesk.widgetInstalledAck'
+
+function dismissedKeyFor(apiKey: string) {
+  return `${DISMISSED_KEY}.${apiKey}`
+}
+
+function widgetInstalledKeyFor(apiKey: string) {
+  return `${WIDGET_INSTALLED_KEY}.${apiKey}`
+}
 
 interface Step {
   label: string
@@ -36,11 +59,23 @@ export function OnboardingChecklist() {
   const config = useActiveConfig()
   const tools = useTools()
   const conversations = useConversations()
-  const [dismissed, setDismissed] = React.useState(() => window.localStorage.getItem(DISMISSED_KEY) === 'true')
-  const [widgetAck, setWidgetAck] = React.useState(() => window.localStorage.getItem(WIDGET_INSTALLED_KEY) === 'true')
+  const { apiKey } = useAuth()
+  const [dismissed, setDismissed] = React.useState(false)
+  const [widgetAck, setWidgetAck] = React.useState(false)
+
+  // Re-reads both flags whenever the signed-in tenant changes (not just
+  // on mount): switching tenants (e.g. `DemoTenantSwitcher`) changes
+  // `apiKey` without unmounting this component, so this re-syncs local
+  // state from the *new* tenant's own keys instead of carrying over the
+  // previous tenant's dismissed/ack state.
+  React.useEffect(() => {
+    if (!apiKey) return
+    setDismissed(window.localStorage.getItem(dismissedKeyFor(apiKey)) === 'true')
+    setWidgetAck(window.localStorage.getItem(widgetInstalledKeyFor(apiKey)) === 'true')
+  }, [apiKey])
 
   const loading = documents.isLoading || config.isLoading || tools.isLoading || conversations.isLoading
-  if (loading || dismissed) return null
+  if (loading || !apiKey || dismissed) return null
 
   const steps: Step[] = [
     {
@@ -94,7 +129,7 @@ export function OnboardingChecklist() {
           <CardTitle>Get set up</CardTitle>
           <p className="text-muted-foreground mt-1 text-sm">{doneCount} of {steps.length} steps complete</p>
         </div>
-        <Button variant="ghost" size="icon" aria-label="Hide setup checklist" onClick={() => { window.localStorage.setItem(DISMISSED_KEY, 'true'); setDismissed(true) }}>
+        <Button variant="ghost" size="icon" aria-label="Hide setup checklist" onClick={() => { window.localStorage.setItem(dismissedKeyFor(apiKey), 'true'); setDismissed(true) }}>
           <XIcon className="size-4" aria-hidden="true" />
         </Button>
       </CardHeader>
@@ -128,7 +163,7 @@ export function OnboardingChecklist() {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    window.localStorage.setItem(WIDGET_INSTALLED_KEY, 'true')
+                    window.localStorage.setItem(widgetInstalledKeyFor(apiKey), 'true')
                     setWidgetAck(true)
                   }}
                 >

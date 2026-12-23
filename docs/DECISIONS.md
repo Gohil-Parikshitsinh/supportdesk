@@ -2220,3 +2220,235 @@ without touching anything outside the allowed edit paths -- regenerating
 a committed-but-generated file to match its already-correct source,
 rather than leaving an unrelated pre-existing CI failure blocking the
 merge.
+
+## W4C-001: `VITE_API_BASE_URL` empty/unset -- resolve against
+`window.location.origin` only for the explicitly-empty case
+
+**Context**: Wave 4 Codex finding (PR #2) -- `pendingClient.ts`'s
+`pendingRequest`, `useChatSocket.ts`'s `createSocket`, and
+`useHandoffs.ts`'s `wsBaseUrl` all did
+`import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'` and then
+`new URL(path, thatValue)`. `??` only catches `null`/`undefined`, not
+`''`, so an explicitly empty `VITE_API_BASE_URL` fell straight through
+to `new URL(path, '')`, which throws `TypeError: Invalid URL` at
+runtime instead of resolving a request at all.
+
+Two different real scenarios leave `VITE_API_BASE_URL` falsy, and they
+need different fallbacks: `docker-compose.yml` (dev) and
+`web/Dockerfile`'s own `ARG` both default it to
+`http://localhost:8000` when *unset*, while `docker-compose.prod.yml`
+sets it to the *explicitly empty string* on purpose, for same-origin
+deployments where the built frontend is served behind the same
+host/reverse-proxy as the API. Resolving the unset case against
+`window.location.origin` too (rather than keeping the
+`http://localhost:8000` dev default) would also have silently broken
+`src/mocks/handlers/handoffs.ts`'s WS mock, whose `ws.link` pattern is
+hardcoded to `ws://localhost:8000/v1/handoffs/ws` and is exercised with
+`VITE_API_BASE_URL` unset in both `pnpm test` (Vitest/jsdom, no `.env`)
+and the Playwright e2e build (no `.env`, only `VITE_USE_MOCKS=true` is
+set) -- a real regression, not just a hypothetical one.
+
+**Fixed**: added `web/src/lib/apiBase.ts` (`resolveApiBaseUrl` /
+`resolveWsBaseUrl`), used by all three call sites. *Unset*
+(`undefined`/`null`) still falls back to `http://localhost:8000`,
+unchanged. *Explicitly empty* (`''`) now resolves against
+`window.location.origin`, falling back to `http://localhost:8000` only
+when there's no `window` to ask. The ws/wss scheme is derived from
+the resolved HTTP base's own protocol (`.replace(/^http/, 'ws')`), not
+hardcoded, so both `http:`/`ws:` and `https:`/`wss:` pages get the
+right scheme. Tests: `web/src/lib/apiBase.test.ts` (unit),
+`web/src/api/pendingClient.test.ts`, `web/src/hooks/useChatSocket.wsUrl.test.tsx`,
+`web/src/hooks/useHandoffs.wsUrl.test.tsx` (empty-base and
+absolute-base cases for each call site; confirmed each fails against
+the pre-fix code and passes against the fix).
+
+**Reason**: the narrowest fix that actually matches both real falsy
+scenarios in this repo's own deployment configs, rather than a blanket
+"any falsy value means same-origin" rule that would have fixed the
+reported production crash while introducing a second regression in
+dev/e2e (the hardcoded-origin WS mock) that nothing in this wave's test
+suite would have caught until a real WebSocket handshake failed.
+
+## W4C-002: Eval page's "Platform" scope option hidden -- no platform
+sign-in flow exists yet
+
+**Context**: Wave 4 Codex finding (PR #7) -- `EvalPage`'s scope
+selector always offered a "Platform" option alongside "Your tenant's
+results", but nothing in the dashboard's auth model
+(`web/src/api/client.ts`'s `getStoredApiKey`/`authHeader`) distinguishes
+a platform-scoped credential from a tenant admin's own API key --
+"signed in" only ever means "this tab holds a tenant admin key" (see
+`docs/DECISIONS.md` P3-006). There is no platform sign-in screen, flow,
+or credential concept anywhere in `web/` to actually grant a tenant
+admin access to platform-wide eval results, so selecting "Platform"
+could only ever 404/403 against a real backend.
+
+**Fixed**: added `hasPlatformCredential()` to `web/src/api/client.ts` --
+a single, explicit gate for platform-only UI affordances, hardcoded to
+`false` for now (documented as the one place to flip once a real
+platform credential concept exists). `EvalPage` now only renders the
+scope `SegmentedControl` (and only offers the "Platform" option within
+it) when `hasPlatformCredential()` is true, and falls back the
+*effective* scope to `'tenant'` regardless of local state if access is
+ever lost. Test: `web/src/pages/EvalPage.test.tsx` -- confirms no
+"Platform" option/selector is rendered and the tenant-scoped eval run
+(`run_id: eval-2026-12-21-001`) is always what's shown, never the
+platform-aggregated one (`eval-2026-12-21-platform`); confirmed this
+fails pre-fix (both the "Platform" selector and a duplicate "Your
+tenant's results" match render) and passes post-fix.
+
+**Reason**: hiding the option (rather than e.g. showing it disabled
+with a tooltip) avoids presenting a control that can never do anything
+useful for any tenant admin in this phase, while the
+`hasPlatformCredential()` indirection keeps this a one-line flip, not a
+re-wire, whenever a real platform sign-in flow is built.
+
+## W4C-003: demo tenant switch left the previous tenant's cached query
+data visible
+
+**Context**: Wave 4 Codex finding (PR #3) -- `DemoTenantSwitcher`
+switches tenants by calling `useAuth()`'s `signIn(otherTenant.adminKey)`
+again, without signing out first (by design -- see its own comment,
+"flip between the three seeded demo tenants without signing out").
+None of this app's query keys include a tenant identifier (e.g.
+`useHandoffs.ts`'s `handoffsKey` is `['handoffs', status ?? 'all']`;
+most other hooks are the same), so after switching, TanStack Query kept
+serving tenant A's cached results under those same keys -- stale data
+from the previous tenant rendered, at least momentarily while a
+background refetch was in flight, sometimes longer depending on each
+query's `staleTime`/`refetchInterval`. `useAuth`'s own `signOut` already
+called `queryClient.clear()` for exactly this reason; `signIn` (the
+tenant-switch path) didn't.
+
+**Fixed**: `signIn` now also calls `queryClient.clear()`, right after
+updating the stored/local API key. For the ordinary first-sign-in case
+this is a no-op (nothing cached yet); for the tenant-switch case it
+forces every mounted query to drop its stale result and refetch under
+the new tenant's credentials. Test: `web/src/hooks/useAuth.test.tsx` --
+a harness mirroring `DemoTenantSwitcher`'s exact `signIn` call,
+asserting Kapda Co.'s seeded handoff customer refs are gone and
+CareFirst Clinic's are shown after switching; confirmed this fails
+pre-fix (Kapda's refs are still shown after "switching") and passes
+post-fix.
+
+**Reason**: reused the existing `signOut` pattern (`queryClient.clear()`)
+instead of threading a tenant identifier through every query key across
+every hook file -- smaller, lower-risk change with the same effect
+(no stale cross-tenant data), consistent with how this codebase already
+solved the identical problem for sign-out.
+
+## W4C-004: `useHandoffQueue` ignored `GET /v1/handoffs`'s `next_cursor`
+
+**Context**: Wave 4 Codex finding (PR #3) -- `docs/CONTRACTS.md` defines
+`GET /v1/handoffs?status=&cursor=&limit=` as returning `{items,
+next_cursor}`, but `useHandoffQueue` was a plain `useQuery` that only
+ever requested the first page (`limit: 100`, no `cursor`) and returned
+`page.items`, dropping `next_cursor` entirely -- a tenant with more than
+100 handoffs (in a given status) would never see the rest, with no
+error or indication anything was missing. The mock handler
+(`src/mocks/handlers/handoffs.ts`) matched this: always `next_cursor:
+null` regardless of how many items existed.
+
+**Fixed**: `useHandoffQueue` is now a real `useInfiniteQuery`
+(`web/src/hooks/useHandoffs.ts`) -- `queryFn` threads `cursor` through
+on every page after the first, `getNextPageParam` reads the response's
+`next_cursor`, and a `select` flattens every fetched page's `items`
+into one array so every existing caller's `.data` (Sidebar's unread
+badge, OverviewPage's two handoff widgets, HandoffsPage's queue) keeps
+working unchanged as a plain `HandoffItem[]`, with `fetchNextPage`/
+`hasNextPage`/`isFetchingNextPage` additionally available. `HandoffsPage`
+adds a "Load more" button (shown only while `hasNextPage`) to the queue
+column; clicking it calls `fetchNextPage()` and immediately folds the
+newly-loaded ids into the existing "frozen" set (so a manual load more
+is never mistaken for -- and never gets stuck behind -- the "N new
+escalations" live-update pill). `src/mocks/handlers/handoffs.ts`'s
+`GET /v1/handoffs` now does real cursor-based slicing (`cursor` =
+previous page's last item's `id`) instead of always returning every
+item with `next_cursor: null`, matching the documented contract.
+
+Tests: `web/src/hooks/useHandoffs.pagination.test.tsx` (hook-level,
+`server.use` stubs a real 2-page response independent of this tenant's
+small seeded handoff count) and
+`web/src/pages/HandoffsPage.pagination.test.tsx` (same stub, through
+the actual "Load more" button) -- confirmed both fail pre-fix
+(`hasNextPage` stays `false`; no "Load more" button ever renders) and
+pass post-fix.
+
+**Reason**: `useInfiniteQuery` + `select` was the smallest change that
+(a) actually threads `next_cursor` through per the documented contract,
+(b) keeps every existing `.data`-reading caller source-compatible
+(no Sidebar/OverviewPage/HandoffsPage rewrite), and (c) gives
+`HandoffsPage` an explicit "Load more" affordance rather than silent
+infinite-scroll, which fits this page's existing WS-live-update +
+polling model (new arrivals already surface via an explicit "N new --
+show" pill, not silently) better than scroll-triggered fetching would.
+
+## W4C-005: `OnboardingChecklist`'s dismissed/widget-ack `localStorage`
+keys were global, not per-tenant
+
+**Context**: Wave 4 Codex finding (PR #3) -- `OnboardingChecklist` read
+and wrote two plain, unscoped `localStorage` keys
+(`supportdesk.onboardingDismissed`, `supportdesk.widgetInstalledAck`).
+Dismissing the checklist (or ticking "I've installed it") as one tenant
+also, incorrectly, dismissed/ticked it for every other tenant signed
+into on the same browser -- most visibly via `DemoTenantSwitcher`
+(flips tenants without signing out, by design), but also true for
+anyone who has ever signed in with more than one real tenant's admin
+key on the same machine.
+
+**Fixed**: both keys are now suffixed with the signed-in `apiKey`
+itself (`useAuth()`), e.g. `supportdesk.onboardingDismissed.<apiKey>` --
+already the stable, per-tenant identifier this whole dashboard's
+"signed in" model is built on (`docs/DECISIONS.md` P3-006), available
+synchronously with no extra request (tried `useMe()`'s `tenant_slug`
+first, a non-sensitive identifier, but its `apiClient`-based request
+doesn't get intercepted by MSW's Node interceptor in this Vitest/
+`jsdom` setup -- `ECONNREFUSED 127.0.0.1:8000` -- a pre-existing,
+separate compatibility gap between `openapi-fetch` and `msw@3`'s Node
+interceptor, out of this item's scope to chase down; `apiKey` sidesteps
+it entirely and is simpler besides). Local component state is
+re-synced from the new tenant's own keys via a `useEffect` keyed on
+`apiKey` (not just read once on mount), since switching tenants changes
+`apiKey` without unmounting this component. Test:
+`web/src/components/common/OnboardingChecklist.test.tsx` -- dismisses
+the checklist as Kapda Co., switches to CareFirst Clinic via the exact
+`signIn` call `DemoTenantSwitcher` makes, and asserts the checklist
+reappears (CareFirst's own flag was never set); confirmed this fails
+pre-fix (stays hidden after switching) and passes post-fix.
+
+**Reason**: `apiKey` over `tenant_slug` is a pragmatic trade-off --
+putting a credential into a `localStorage` key *name* (never its value)
+doesn't expose anything a same-origin script/devtools session couldn't
+already read directly from `sessionStorage` (`src/api/client.ts`), and
+avoiding the extra `useMe()` dependency sidesteps a real but unrelated
+MSW/Node test-interception gap rather than entangling this fix with it.
+
+## W4C-006: eval mock's `correct_escalation` used every category's pass
+rate, not just escalation cases
+
+**Context**: Wave 4 Codex finding (PR #3) -- `src/mocks/handlers/
+eval.ts`'s `evalRunFor` computed `correct_escalation` as
+`passedCount / cases.length` where `passedCount` counted every seeded
+case regardless of category (refund_policy, escalation, account_lookup,
+guardrails, tone) -- not the pass rate among the cases actually
+labelled as expecting an escalation decision
+(`category === 'escalation'`: case-004 passed, case-005 failed). The
+same function already filters `policy_violations` by
+`category === 'guardrails'` correctly, making the indiscriminate
+`correct_escalation` computation an inconsistency within the same file,
+not a deliberate choice.
+
+**Fixed**: `correct_escalation` is now the pass rate among
+`cases.filter((c) => c.category === 'escalation')` only (0.5 = 1 of 2,
+not the previous 0.7 = 7 of 10). Test:
+`web/src/mocks/handlers/eval.test.ts` -- asserts the mocked
+`GET /v1/eval/runs/latest` response's `metrics.correct_escalation` is
+exactly the escalation-only rate and explicitly not the all-categories
+rate; confirmed this fails pre-fix (0.7, not 0.5) and passes post-fix.
+
+**Reason**: matches the one per-category filtering pattern this exact
+function already uses correctly (`policy_violations`), is the smallest
+possible change (no new field on `EvalCase` needed -- `category` is
+already the per-case "what is this testing" signal), and fixes the
+metric to mean what its name and the Eval page's label ("Correct
+escalation") both claim it means.

@@ -32,8 +32,21 @@ export const handoffHandlers = [
     if (!resolved) return unauthorized()
     const url = new URL(request.url)
     const status = url.searchParams.get('status') as HandoffStatus | null
-    const items = listHandoffs(resolved.tenant.slug, status ?? undefined)
-    const body: HandoffListResponse = { items, next_cursor: null }
+    // Real cursor-based paging (`docs/CONTRACTS.md`: `cursor`/`limit`
+    // query params, `next_cursor` in the response) -- item 20, Wave 4
+    // Codex finding PR #3. `cursor` is the previous page's last item's
+    // `id`; this tenant's seeded handoff counts are small enough that a
+    // real UI never hits a second page at the frontend's real
+    // (100-item) page size, so `useHandoffs.test.tsx` exercises this
+    // with its own small-`limit` `server.use` override.
+    const limitParam = Number(url.searchParams.get('limit'))
+    const limit = Number.isFinite(limitParam) && limitParam > 0 ? limitParam : 100
+    const cursor = url.searchParams.get('cursor')
+    const all = listHandoffs(resolved.tenant.slug, status ?? undefined)
+    const startIndex = cursor ? Math.max(0, all.findIndex((h) => h.id === cursor) + 1) : 0
+    const items = all.slice(startIndex, startIndex + limit)
+    const next_cursor = startIndex + items.length < all.length ? (items.at(-1)?.id ?? null) : null
+    const body: HandoffListResponse = { items, next_cursor }
     return HttpResponse.json(body)
   }),
 
