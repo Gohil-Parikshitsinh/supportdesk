@@ -19,6 +19,9 @@ def _sample_payload(run_id: str = "contract-test-run-1") -> dict:
         "judge_model": "heuristic (no real LLM reachable)",
         "total": 1,
         "metrics": {"groundedness": 1.0, "correct_escalation": 1.0, "policy_violations": 0},
+        # W4B-004 (Codex finding #13): run-wide judge-fallback disclosure.
+        "judge_fallback_count": 0,
+        "judge_judged_count": 1,
         "by_category": [{"category": "normal", "count": 1, "passed": 1}],
         "cases": [
             {
@@ -32,6 +35,8 @@ def _sample_payload(run_id: str = "contract-test-run-1") -> dict:
                 "handed_off": False,
                 "grounded_score": 1.0,
                 "violation_count": 0,
+                "judge_model": "heuristic",
+                "judge_fallback": True,
             }
         ],
     }
@@ -72,6 +77,31 @@ async def test_publish_then_get_latest_round_trips_the_exact_contract_shape(
     get_latest = await client.get("/v1/eval/runs/latest", headers=admin_headers)
     assert get_latest.status_code == 200, get_latest.text
     assert get_latest.json() == {**payload, "scope": "platform"}
+
+
+async def test_publishing_a_legacy_payload_without_the_new_judge_fallback_fields_still_works(
+    client: httpx.AsyncClient, admin_headers: dict[str, str]
+) -> None:
+    """W4B-004/W4B-005 (Codex findings #13/#15): `judge_fallback_count`/
+    `judge_judged_count` (and each case's `judge_model`/`judge_fallback`)
+    are purely additive -- an older-shaped client/stored payload that
+    never set them must still publish and round-trip cleanly, with the
+    new fields simply defaulting to `None` (see app/schemas/eval.py and
+    app/services/eval_scope.py's own "unavailable" handling for a
+    tenant-scoped read of a run like this one)."""
+    payload = _sample_payload("legacy-shape-run")
+    del payload["judge_fallback_count"]
+    del payload["judge_judged_count"]
+    del payload["cases"][0]["judge_model"]
+    del payload["cases"][0]["judge_fallback"]
+
+    create = await client.post("/v1/eval/runs", json=payload, headers=admin_headers)
+    assert create.status_code == 201, create.text
+    body = create.json()
+    assert body["judge_fallback_count"] is None
+    assert body["judge_judged_count"] is None
+    assert body["cases"][0]["judge_model"] is None
+    assert body["cases"][0]["judge_fallback"] is None
 
 
 async def test_latest_returns_the_most_recently_published_run(

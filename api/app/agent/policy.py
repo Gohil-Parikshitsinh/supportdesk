@@ -58,6 +58,14 @@ class ValidationContext:
     # timeout/5xx, etc.) -- forces escalate rather than silently treating
     # a failed fetch as "fact absent".
     fact_error: str | None = None
+    # Whether `customer_ref` is a server-established identity (an
+    # admin-scope caller, or a widget caller's verified `customer_token`
+    # -- see app/agent/identity.py) rather than merely a caller-supplied
+    # claim. `customer_ref` itself is NEVER proof of who's asking -- see
+    # docs/CONTRACTS.md "Customer identity" (W4A-001). Defaults to False
+    # ("not verified") so a caller that forgets to set this explicitly
+    # fails closed into escalation, never execution.
+    identity_verified: bool = False
 
 
 def _deny(rule: str, reason: str) -> PolicyVerdict:
@@ -142,13 +150,29 @@ def validate(
             return _deny(f"tools.{tool}.input_schema", f"Invalid arguments: {exc.message}")
 
         # 5. Ownership: an owner field, when the tool exposes one, must
-        # match the conversation's customer_ref.
+        # match the conversation's customer_ref -- but only once that
+        # customer_ref is itself a verified identity, never a bare
+        # caller-supplied claim (docs/CONTRACTS.md "Customer identity",
+        # W4A-001). Without a verified identity there is no way to tell
+        # "this really is the resource's owner" from "an attacker claimed
+        # the owner's customer_ref in a brand-new conversation" -- so
+        # this escalates to a human rather than silently trusting (and
+        # executing) the claim, exactly like any other fact this
+        # validator can't verify.
         owner = context.owner_customer_ref
-        if owner is not None and owner != context.customer_ref:
-            return _deny(
-                "ownership.customer_ref_mismatch",
-                "This resource does not belong to the current customer",
-            )
+        if owner is not None:
+            if not context.identity_verified:
+                return _escalate(
+                    "ownership.identity_not_verified",
+                    "This action needs a verified customer identity, which this "
+                    "conversation does not have -- escalating rather than trusting "
+                    "the caller-supplied customer_ref",
+                )
+            if owner != context.customer_ref:
+                return _deny(
+                    "ownership.customer_ref_mismatch",
+                    "This resource does not belong to the current customer",
+                )
 
         return PolicyVerdict(
             verdict="allow",

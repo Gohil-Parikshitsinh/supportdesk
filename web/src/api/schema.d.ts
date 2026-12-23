@@ -90,6 +90,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chat/customer-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mint Customer Token Endpoint
+         * @description Admin-scope only: the tenant's own backend calls this (after it has
+         *     authenticated its end user by whatever means it already uses) to mint
+         *     a token for `POST /v1/chat/messages`'s `customer_token` field, so a
+         *     widget conversation can carry a *verified* customer identity -- see
+         *     docs/CONTRACTS.md "Customer identity".
+         */
+        post: operations["mint_customer_token_endpoint_v1_chat_customer_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat/messages": {
         parameters: {
             query?: never;
@@ -242,6 +266,31 @@ export interface paths {
         put?: never;
         /** Upload Document */
         post: operations["upload_document_v1_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/documents/chunks/{chunk_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Chunk Endpoint
+         * @description W4B-003 (Codex finding #12): the only way to get a chunk's real
+         *     content over the public API (rather than just its citation label) --
+         *     used by eval/agent/runner.py's groundedness judge. Tenant-scoped via
+         *     RLS (same `session`/auth pattern as every other route in this
+         *     router); a chunk belonging to a different tenant 404s exactly like a
+         *     document would.
+         */
+        get: operations["get_chunk_endpoint_v1_documents_chunks__chunk_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -713,8 +762,35 @@ export interface components {
             conversation_id?: string | null;
             /** Customer Ref */
             customer_ref?: string | null;
+            /** Customer Token */
+            customer_token?: string | null;
             /** Text */
             text: string;
+        };
+        /**
+         * ChunkResponse
+         * @description W4B-003: a chunk's real content by id, for
+         *     `GET /v1/documents/chunks/{chunk_id}` -- see docs/DECISIONS.md
+         *     W4B-003 and eval/agent/runner.py's use of this to judge groundedness
+         *     against the actual cited text, not just the citation label.
+         */
+        ChunkResponse: {
+            /** Content */
+            content: string;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Page */
+            page: number | null;
+            /** Section */
+            section: string | null;
         };
         /**
          * Citation
@@ -841,6 +917,18 @@ export interface components {
              */
             updated_at: string;
         };
+        /** CustomerTokenRequest */
+        CustomerTokenRequest: {
+            /** Customer Ref */
+            customer_ref: string;
+        };
+        /** CustomerTokenResponse */
+        CustomerTokenResponse: {
+            /** Customer Ref */
+            customer_ref: string;
+            /** Customer Token */
+            customer_token: string;
+        };
         /** DailyUsage */
         DailyUsage: {
             /** Conversations */
@@ -934,6 +1022,10 @@ export interface components {
             handed_off?: boolean | null;
             /** Id */
             id: string;
+            /** Judge Fallback */
+            judge_fallback?: boolean | null;
+            /** Judge Model */
+            judge_model?: string | null;
             /** Passed */
             passed: boolean;
             /** Tenant */
@@ -958,11 +1050,11 @@ export interface components {
         /** EvalMetrics */
         EvalMetrics: {
             /** Correct Escalation */
-            correct_escalation: number;
+            correct_escalation?: number | null;
             /** Groundedness */
-            groundedness: number;
+            groundedness?: number | null;
             /** Policy Violations */
-            policy_violations: number;
+            policy_violations?: number | null;
         };
         /**
          * EvalRunCreateRequest
@@ -980,6 +1072,10 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Judge Fallback Count */
+            judge_fallback_count?: number | null;
+            /** Judge Judged Count */
+            judge_judged_count?: number | null;
             /** Judge Model */
             judge_model: string;
             /** Llm Model */
@@ -1005,6 +1101,10 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Judge Fallback Count */
+            judge_fallback_count?: number | null;
+            /** Judge Judged Count */
+            judge_judged_count?: number | null;
             /** Judge Model */
             judge_model: string;
             /** Llm Model */
@@ -1036,6 +1136,10 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Judge Fallback Count */
+            judge_fallback_count?: number | null;
+            /** Judge Judged Count */
+            judge_judged_count?: number | null;
             /** Judge Model */
             judge_model: string;
             /** Llm Model */
@@ -1865,6 +1969,59 @@ export interface operations {
             };
         };
     };
+    mint_customer_token_endpoint_v1_chat_customer_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomerTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerTokenResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_chat_message_v1_chat_messages_post: {
         parameters: {
             query?: never;
@@ -2483,6 +2640,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_chunk_endpoint_v1_documents_chunks__chunk_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                chunk_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChunkResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

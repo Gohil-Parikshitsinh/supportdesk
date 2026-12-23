@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit_log import AuditLog
+from app.models.chunk import Chunk
 from app.models.document import Document, DocumentStatus
 from app.services.documents.storage import Storage
 
@@ -124,6 +125,17 @@ async def list_documents(
 
 async def get_document(session: AsyncSession, document_id: uuid.UUID) -> Document | None:
     result = await session.execute(select(Document).where(Document.id == document_id))
+    return result.scalar_one_or_none()
+
+
+async def get_chunk(session: AsyncSession, chunk_id: uuid.UUID) -> Chunk | None:
+    """W4B-003 (Codex finding #12): a tenant-scoped (RLS, same as every
+    other read in this module -- no explicit `tenant_id` filter needed)
+    lookup of one chunk's real content by id, so a caller that only has a
+    citation's `chunk_id` (e.g. `eval/agent/runner.py`'s groundedness
+    judge, see docs/DECISIONS.md W4B-003) can fetch what the chunk
+    actually says, not just its citation label."""
+    result = await session.execute(select(Chunk).where(Chunk.id == chunk_id))
     return result.scalar_one_or_none()
 
 
