@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/manrope':
+        specifier: ^5.3.2
+        version: 5.3.2
       '@hookform/resolvers':
         specifier: ^7.0.24
         version: 7.0.24(@standard-schema/spec@1.1.0)(react-hook-form@7.94.0(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
@@ -206,6 +209,9 @@ packages:
 
   '@fontsource/jetbrains-mono@5.3.1':
     resolution: {integrity: sha512-3OfoLKmS/+uhTMWUhJRlrzkw/1L0fFQ76nMa6KEa4XooF2vI1h8kFIf2G7LOt9GMiYnXWHBfFKwDjrpjqy/5bQ==}
+
+  '@fontsource/manrope@5.3.2':
+    resolution: {integrity: sha512-XoKwTV3pk08nYlKOwqAIbKeqVUvAy5pmnZU2QzV4L7Jg1V9oyhGeXK23/+OeW80BEdmssChwp+uw1Tl2FGtJDQ==}
 
   '@hookform/resolvers@7.0.24':
     resolution: {integrity: sha512-GwnBel9/XgCl5+TkeVDhQjTdsuXpyRdSw7GTbcLyGIxoTo/9Fg2FMzAFXn34Qk1JHWC0v0QxuS7ZAtj61qEJPA==}
@@ -2254,6 +2260,8 @@ snapshots:
   '@fontsource/inter@5.3.2': {}
 
   '@fontsource/jetbrains-mono@5.3.1': {}
+
+  '@fontsource/manrope@5.3.2': {}
 
   '@hookform/resolvers@7.0.24(@standard-schema/spec@1.1.0)(react-hook-form@7.94.0(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)':
     dependencies:

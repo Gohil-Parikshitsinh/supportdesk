@@ -389,12 +389,22 @@ export interface EvalCase {
   trace_url: string | null
 }
 
+/** `scope` is Wave 3 (W3B-007): Track A (backend cleanup) is adding a
+ * tenant-scoped eval endpoint shape in parallel -- not merged into
+ * `integration` yet while this was built, so this field is MSW-mocked
+ * (see `mocks/handlers/eval.ts`) against a guessed-but-documented shape
+ * (`"tenant"` for the signed-in tenant's own run, `"platform"` for the
+ * cross-tenant aggregate) pending the real contract. Swap off
+ * `VITE_USE_MOCKS_EVAL=false` once Track A's endpoint has merged and its
+ * actual field name/values are confirmed -- see docs/DECISIONS.md
+ * W3B-007 and the PR's "PENDING items". */
 export interface EvalRun {
   run_id: string
   created_at: string
   llm_model: string
   judge_model: string
   total: number
+  scope: 'tenant' | 'platform'
   metrics: {
     groundedness: number
     correct_escalation: number

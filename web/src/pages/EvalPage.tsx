@@ -49,7 +49,8 @@ function MetricCard({
 }
 
 export function EvalPage() {
-  const run = useLatestEvalRun()
+  const [scope, setScope] = React.useState<'tenant' | 'platform'>('tenant')
+  const run = useLatestEvalRun(scope)
   const [category, setCategory] = React.useState<string>('all')
   const [passFilter, setPassFilter] = React.useState<'all' | 'passed' | 'failed'>('all')
 
@@ -67,7 +68,25 @@ export function EvalPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Eval results" description="Automated judge scoring of the latest agent run against seeded test cases." />
+      <PageHeader
+        title="Eval results"
+        description={
+          scope === 'tenant'
+            ? "Your tenant's results -- automated judge scoring of the latest agent run against your seeded test cases."
+            : 'Platform -- automated judge scoring aggregated across every tenant.'
+        }
+        actions={
+          <SegmentedControl
+            label="Scope"
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: 'tenant', label: "Your tenant's results" },
+              { value: 'platform', label: 'Platform' },
+            ]}
+          />
+        }
+      />
 
       {run.isLoading && (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -88,6 +107,9 @@ export function EvalPage() {
               <span className="text-muted-foreground">
                 Run <span className="text-foreground font-mono">{run.data.run_id}</span>
               </span>
+              <Badge variant={run.data.scope === 'tenant' ? 'default' : 'secondary'}>
+                {run.data.scope === 'tenant' ? "Your tenant's results" : 'Platform'}
+              </Badge>
               <span className="text-muted-foreground">{formatRelativeTime(run.data.created_at)}</span>
               <Badge variant="outline" className="max-w-full shrink flex-wrap items-start justify-start font-mono whitespace-normal">
                 answer: {run.data.llm_model}

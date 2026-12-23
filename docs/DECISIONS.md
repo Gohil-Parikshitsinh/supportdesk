@@ -1615,3 +1615,183 @@ be read with this caveat until it's fixed upstream.
 **Reason**: per the prompt's own guardrail ("if the app needs a change
 to deploy, describe it in the PR for the owning phase"), not a file this
 phase may edit.
+
+## Wave 3 (Track B: green UI redesign)
+
+## W3B-001: Manrope/JetBrains Mono stay self-hosted via `@fontsource`, not a live Google Fonts `<link>`
+
+**Context**: the token spec calls for Manrope (UI) and JetBrains Mono
+(code/YAML/validator rules, already in place from Phase 3). This
+sandbox's outbound network is allowlisted to specific hosts; the live
+Google Fonts CSS host is not confirmed on that list, while
+`registry.npmjs.org` already is (and `@fontsource/jetbrains-mono`/
+`@fontsource/inter` were already a dependency from Phase 3). Installed
+`@fontsource/manrope` (400/500/600/700) the same way, imported in
+`web/src/index.css`.
+
+**Reason**: works offline/in CI exactly like the existing Inter/
+JetBrains Mono setup; no new runtime dependency on a third-party host at
+page-load time for either the dashboard or (indirectly) anyone's audit
+of it.
+
+## W3B-002: The green redesign is scoped to a `.theme-green` CSS class, not `:root`
+
+**Context**: the brief requires every internal screen to get the new
+green style while the public landing page (`LandingPage.tsx`) keeps its
+original design unchanged -- but `LandingPage.tsx` shares the same `ui/*`
+primitives (`Button`, `Badge`, `Card`) and the same CSS custom properties
+(`--primary`, `--background`, etc.) as every internal screen. Overwriting
+those variables at `:root` would have restyled the landing page too.
+Instead, `:root`/`.dark` in `web/src/index.css` are untouched (still the
+original Phase 3 indigo palette), and a new `.theme-green`/`.dark
+.theme-green` block defines the full green token spec, applied via a
+`GreenThemeLayout` wrapper (`web/src/App.tsx`) around every route except
+`/` -- sign-in, styleguide and the whole `AppShell` subtree. The wrapper
+is `display: contents` so it adds no layout box of its own; CSS custom
+properties still cascade through a `display: contents` element to its
+children regardless of box generation.
+A real bug was caught and fixed in this same mechanism during this
+wave's own screenshot review: the dark-mode override block was first
+written as `.dark.theme-green { ... }` (a compound selector, requiring
+one element to carry *both* classes). `.dark` is set on `<html>` by
+`ThemeProvider`; `.theme-green` is several levels further down the DOM.
+The two classes are never on the same element, so that selector silently
+never matched, and dark mode rendered using the light-mode green values
+for the whole wave until this was caught via the "after" screenshots and
+fixed to the descendant combinator `.dark .theme-green { ... }`.
+
+**Reason**: the DoD explicitly requires proving the landing page is
+unchanged (a screenshot diff); scoping the theme in CSS rather than
+restyling each shared primitive with conditional classes keeps every
+`ui/*` component's code identical between the landing page and the
+dashboard, while still letting each resolve a different set of variable
+values depending which subtree it renders in.
+
+## W3B-003: Table horizontal-scroll affordance lives in the shared `ui/table.tsx`, not duplicated per page
+
+**Context**: the wave-2 UI review flagged Tools/Webhooks tables
+scrolling at 375px with no visible sign there was more to see (a
+non-blocking nit at the time). Fixed once, centrally, in `Table`
+(`web/src/components/ui/table.tsx`): a wrapper div tracks real scroll
+position (`scrollLeft`/`scrollWidth`/`clientWidth`, updated on scroll and
+via `ResizeObserver`) and exposes it as `data-at-start`/`data-at-end`
+attributes; `index.css`'s `.table-scroll`/`.table-scroll-wrap` turn that
+into an always-visible thin scrollbar plus a CSS gradient edge-fade that
+only shows on the side there's still content to reveal. Verified with a
+real Playwright check (not just a screenshot) that `scrollWidth >
+clientWidth` and that the data attributes flip on an actual scroll, not
+just visually.
+
+**Reason**: every table in the app (Tools, Webhooks, Knowledge base
+documents, API keys, Eval cases) benefits identically from one fix
+instead of a one-off per page; no new dependency, no `mask-image` (worse
+cross-browser support than opacity-animated pseudo-elements).
+
+## W3B-004: App shell nav is a 72px icon rail; the old off-canvas mobile drawer is gone
+
+**Context**: token spec calls for "a 72px icon rail with aria-labels and
+tooltips... becomes a horizontal bar under 640px". Replaced the Phase 3
+`Sidebar` (always-visible 240px text column + a `<768px` off-canvas
+drawer with its own backdrop/open state in `AppShell`) with an icon-only
+rail (`Tooltip` + `aria-label` per item, same `NAV_ITEMS`, unread handoff
+badge) that is itself responsive (`sm:` static column, otherwise a
+horizontal scrollable bar) -- so `AppShell`/`Topbar` no longer need any
+drawer/backdrop state or a "open navigation" button at all.
+
+**Reason**: matches the brief's layout section exactly; removing the
+drawer state also removes a whole class of "menu open/closed" bugs
+instead of reconciling it with the new rail.
+
+## W3B-005: Widget launcher bubble hide needed an explicit `[hidden]` CSS override
+
+**Context**: wave-2's own UI review flagged the widget's launcher bubble
+and open panel both being visible at once as a non-blocking nit. Fixed
+in `widget/src/main.ts`'s `togglePanel`: the bubble's `hidden` property is
+set `true` the instant the panel opens, and restored once the panel
+finishes closing (in the same `transitionend`/timeout-fallback path that
+already guarantees the panel itself never gets stuck). Setting `.hidden
+= true` alone did *not* work, though -- `.sd-bubble`'s own `display: flex`
+(an author-origin rule) and the `[hidden]` attribute's UA-stylesheet
+`display: none` have equal specificity, and an author rule wins a
+same-specificity tie against a user-agent one regardless of source
+order, so the bubble stayed visible. Added an explicit
+`.sd-bubble[hidden] { display: none; }` rule (also author-origin, now
+unambiguously more specific) to `widget/src/styles.ts`.
+
+**Reason**: a real, easy-to-miss CSS cascade gotcha -- caught by actually
+looking at a real screenshot of the open panel, not by reading the
+`main.ts` logic alone, which looked correct in isolation.
+
+## W3B-006: Eval's tenant/platform `scope` is MSW-mocked against a guessed shape, pending Track A's real endpoint
+
+**Context**: this track's brief says to "mock a new `scope` field
+(`tenant` or `platform`)" since Track A's real tenant-scoped eval
+endpoint isn't merged into `integration` yet. Added `scope: 'tenant' |
+'platform'` to the `EvalRun` contract type (`web/src/api/pending.ts`),
+a `?scope=` query param read by the MSW handler
+(`web/src/mocks/handlers/eval.ts`), and a `SegmentedControl` on
+`EvalPage` ("Your tenant's results" / "Platform") that passes it through
+`useLatestEvalRun(scope)`.
+
+**Not fixed here**: the real backend contract's field name and exact
+semantics aren't confirmed -- this is a placeholder shape for Track A's
+real endpoint to be swapped onto (`VITE_USE_MOCKS_EVAL=false` once
+merged), per this track's own "switch to the real endpoint in a
+follow-up step" instruction.
+
+**Reason**: lets the rest of the UI (the toggle, the two label strings,
+the badge) be built and reviewed now rather than blocking on the other
+track's merge order.
+
+## W3B-007: Handoff inbox customer panel's Order/Notes sections are inferred/local, not from a real contract
+
+**Context**: the layout spec calls for an "Order" section and a "Notes"
+section in the handoff customer panel, but there is no order-lookup
+endpoint or a persisted-note endpoint in the current API contract.
+"Order" (`web/src/components/handoffs/CustomerPanel.tsx`) is inferred
+from whichever of the conversation's own tool-call actions look
+order-related (any arg key or the tool name matching `/order/i`), falling
+back to "No order linked to this conversation" when none match. "Notes"
+is a plain per-conversation `localStorage` value, not shared between
+agents or devices.
+
+**Reason**: builds the section the layout spec asks for from data that
+actually exists today, rather than inventing a fake contract field
+(the same lesson Phase 3's own UI review already drew about Overview's
+invented `recent_escalations` field) -- flagged here and in the PR's
+PENDING items as the real gap for a backend phase to close.
+
+## W3B-008: Secondary token governs the bot's own chat bubble, the "Send reply" button and the escalated chart series
+
+**Context**: the token spec lists "Secondary (agent messages, 'Send
+reply', escalated chart series)" as one group sharing the `#5B5FC7`/
+`#ECEDF8` hue. Read literally: `Transcript.tsx`'s `assistant`-role bubble
+(the bot's own messages -- this codebase consistently calls the bot "the
+agent" throughout, e.g. `AgentEvent`/`AgentStep`/"Agent steps" tab) now
+uses the secondary tint; `human_agent`-role messages get the primary
+tint instead, so the two are visually distinct wherever a transcript
+shows both; the handoff composer's submit button is `variant="secondary"`
+and now reads "Send reply"; `OverviewPage`'s usage chart "Escalations"
+line uses `var(--secondary)` instead of the amber `--status-processing`
+it used before.
+
+**Reason**: single literal reading applied consistently in the three
+places the spec names, rather than three independent judgment calls.
+
+## W3B-009: The old standalone "Hand back to bot" button is now a composer checkbox, not a separate control
+
+**Context**: the layout spec describes the conversation composer as "a
+checkbox and a 'Send reply' button", not three independent buttons. The
+previous ("Claim" / "Hand back to bot" / "Resolve", all in the header)
+is now: "Resolve" lives only on the customer panel's full-width button
+(and the `E` keyboard shortcut, unchanged); "hand back to the bot" is a
+"Hand back to agent after sending" checkbox in the composer -- checking
+it and sending a reply calls the exact same
+`resolve.mutate({ handBackToBot: true })` as before, just triggered from
+the reply flow's `onSuccess` instead of a separate click.
+
+**Reason**: matches the brief's described composer shape; the
+underlying mutation and backend contract are unchanged, so this is a
+UI-only relocation, not a feature change -- re-verified end to end with
+Playwright (`e2e/smoke.spec.ts`'s claim/reply/resolve test, updated for
+the new button label "Send reply" rather than "Send").

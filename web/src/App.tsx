@@ -1,10 +1,24 @@
 import * as React from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Outlet, Route, Routes } from 'react-router-dom'
 
 import { AppShell } from '@/components/app-shell/AppShell'
 import { LandingPage } from '@/pages/LandingPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { SignInPage } from '@/pages/SignInPage'
+
+/** Wave 3 (W3B-002): every internal screen gets the new green visual
+ * style -- the public landing page keeps its original design and is
+ * rendered outside this wrapper (see docs/DESIGN.md "Wave 3"). Scopes
+ * the `.theme-green` CSS-variable override (index.css) around the
+ * whole subtree; `display: contents` so it adds no box of its own to
+ * the layout. */
+function GreenThemeLayout() {
+  return (
+    <div className="theme-green contents">
+      <Outlet />
+    </div>
+  )
+}
 
 // Route-level code splitting: Monaco (ConfigPage) and recharts
 // (OverviewPage) are the two heaviest dependencies in the dashboard
@@ -35,24 +49,27 @@ export function App() {
       <React.Suspense fallback={<PageFallback />}>
         <Routes>
           <Route path="/" element={<LandingPage />} />
-          <Route path="/sign-in" element={<SignInPage />} />
-          <Route path="/styleguide" element={<StyleguidePage />} />
 
-          <Route element={<AppShell />}>
-            <Route path="/overview" element={<OverviewPage />} />
-            <Route path="/knowledge-base" element={<KnowledgeBasePage />} />
-            <Route path="/config" element={<ConfigPage />} />
-            <Route path="/tools" element={<ToolsPage />} />
-            <Route path="/webhooks" element={<WebhooksPage />} />
-            <Route path="/api-keys" element={<ApiKeysPage />} />
-            <Route path="/conversations" element={<ConversationsPage />} />
-            <Route path="/conversations/:id" element={<ConversationDetailPage />} />
-            <Route path="/handoffs" element={<HandoffsPage />} />
-            <Route path="/eval" element={<EvalPage />} />
-            <Route path="/playground" element={<PlaygroundPage />} />
+          <Route element={<GreenThemeLayout />}>
+            <Route path="/sign-in" element={<SignInPage />} />
+            <Route path="/styleguide" element={<StyleguidePage />} />
+
+            <Route element={<AppShell />}>
+              <Route path="/overview" element={<OverviewPage />} />
+              <Route path="/knowledge-base" element={<KnowledgeBasePage />} />
+              <Route path="/config" element={<ConfigPage />} />
+              <Route path="/tools" element={<ToolsPage />} />
+              <Route path="/webhooks" element={<WebhooksPage />} />
+              <Route path="/api-keys" element={<ApiKeysPage />} />
+              <Route path="/conversations" element={<ConversationsPage />} />
+              <Route path="/conversations/:id" element={<ConversationDetailPage />} />
+              <Route path="/handoffs" element={<HandoffsPage />} />
+              <Route path="/eval" element={<EvalPage />} />
+              <Route path="/playground" element={<PlaygroundPage />} />
+            </Route>
+
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
-
-          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </React.Suspense>
     </BrowserRouter>

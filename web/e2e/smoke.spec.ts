@@ -88,8 +88,12 @@ test.describe('SupportDesk smoke flow', () => {
     await expect(page.getByRole('button', { name: /^resolve$/i })).toBeVisible()
 
     await page.getByLabel('Reply to the customer').fill('Thanks for your patience, this is sorted now.')
-    await page.getByRole('button', { name: /^send$/i }).click()
-    await expect(page.getByText('Thanks for your patience, this is sorted now.')).toBeVisible()
+    await page.getByRole('button', { name: /^send reply$/i }).click()
+    // Scope to the Conversation tabpanel: the same text can also appear
+    // as the queue row's own "last message" preview once sent.
+    await expect(
+      page.getByRole('tabpanel', { name: 'Conversation' }).getByText('Thanks for your patience, this is sorted now.'),
+    ).toBeVisible()
 
     await page.getByRole('button', { name: /^resolve$/i }).click()
     // Resolving moves it out of "Waiting" into "Resolved".

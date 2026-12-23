@@ -1,4 +1,4 @@
-import { LogOutIcon, MenuIcon, MoonIcon, PaletteIcon, SearchIcon, SunIcon } from 'lucide-react'
+import { LogOutIcon, MoonIcon, PaletteIcon, SearchIcon, SunIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 import { Badge } from '@/components/ui/badge'
@@ -9,7 +9,27 @@ import { useAuth } from '@/hooks/useAuth'
 import { useMe } from '@/hooks/useMe'
 import { useTheme } from '@/hooks/useTheme'
 
-export function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
+/** Initials avatar for the signed-in tenant admin -- the brief's "top
+ * bar: ... avatar" (there's no per-user identity in this product, only
+ * a tenant-scoped admin key, so the avatar represents the tenant). */
+function TenantAvatar({ name }: { name: string }) {
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join('')
+  return (
+    <span
+      className="bg-primary-tint text-primary flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+      aria-hidden="true"
+    >
+      {initials || '?'}
+    </span>
+  )
+}
+
+export function Topbar() {
   const { apiKey, signOut } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const me = useMe()
@@ -17,15 +37,6 @@ export function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-4">
       <div className="flex min-w-0 items-center gap-2 text-sm">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="md:hidden"
-          onClick={onOpenMobileNav}
-          aria-label="Open navigation"
-        >
-          <MenuIcon />
-        </Button>
         {me.isLoading && <span className="text-muted-foreground hidden sm:inline">Loading tenant...</span>}
         {me.isError && <Badge variant="destructive">Key invalid</Badge>}
         {me.data && (
@@ -80,6 +91,7 @@ export function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           <LogOutIcon />
           <span className="hidden sm:inline">Sign out</span>
         </Button>
+        {me.data && <TenantAvatar name={me.data.tenant_name} />}
       </div>
     </header>
   )

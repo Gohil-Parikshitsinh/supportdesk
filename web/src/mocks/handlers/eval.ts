@@ -8,7 +8,7 @@ import { resolveTenantFromKey } from '@/mocks/fixtures'
  * `VITE_USE_MOCKS_EVAL=true` (or the master `VITE_USE_MOCKS` switch is on
  * with no per-group override); set `VITE_USE_MOCKS_EVAL=false` to hit the
  * real endpoint instead. */
-function evalRunFor(tenantSlug: string): EvalRun {
+function evalRunFor(tenantSlug: string, scope: 'tenant' | 'platform'): EvalRun {
   const cases: EvalRun['cases'] = [
     { id: 'case-001', tenant: tenantSlug, category: 'refund_policy', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-001' },
     { id: 'case-002', tenant: tenantSlug, category: 'refund_policy', passed: true, failure_reason: null, trace_url: 'https://example-langfuse.test/trace/case-002' },
@@ -53,14 +53,22 @@ function evalRunFor(tenantSlug: string): EvalRun {
 
   const passedCount = cases.filter((c) => c.passed).length
 
+  // Platform-wide scope reads as a larger, slightly different-looking
+  // run (more cases, a blended pass rate) purely so the two views are
+  // visually distinguishable in a screenshot -- not meant to model a
+  // real aggregation algorithm, which is Track A's/the real backend's
+  // to define.
+  const scaled = scope === 'platform' ? { total: cases.length * 3, groundednessAdj: -0.03 } : { total: cases.length, groundednessAdj: 0 }
+
   return {
-    run_id: 'eval-2026-12-21-001',
+    run_id: scope === 'platform' ? 'eval-2026-12-21-platform' : 'eval-2026-12-21-001',
     created_at: new Date(Date.now() - 18 * 3_600_000).toISOString(),
     llm_model: 'gpt-4.1-mini (fake-llm in this sandbox)',
     judge_model: 'gpt-4.1 (fake-judge in this sandbox)',
-    total: cases.length,
+    total: scaled.total,
+    scope,
     metrics: {
-      groundedness: 0.91,
+      groundedness: Number((0.91 + scaled.groundednessAdj).toFixed(2)),
       correct_escalation: Number((passedCount / cases.length).toFixed(2)),
       policy_violations: cases.filter((c) => !c.passed && c.category === 'guardrails').length,
     },
@@ -73,6 +81,8 @@ export const evalHandlers = [
   http.get('*/v1/eval/runs/latest', ({ request }) => {
     const resolved = resolveTenantFromKey(request.headers.get('authorization'))
     if (!resolved) return HttpResponse.json({ error: { code: 'unauthorized', message: 'Missing key', details: {} } }, { status: 401 })
-    return HttpResponse.json(evalRunFor(resolved.tenant.slug))
+    const url = new URL(request.url)
+    const scope = url.searchParams.get('scope') === 'platform' ? 'platform' : 'tenant'
+    return HttpResponse.json(evalRunFor(resolved.tenant.slug, scope))
   }),
 ]
