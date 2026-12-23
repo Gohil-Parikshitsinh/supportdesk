@@ -19,23 +19,37 @@ import { cn } from '@/lib/utils'
 // other tenant signed into on the same browser (most visibly via
 // `DemoTenantSwitcher`, which flips tenants without signing out, but
 // also true for anyone with more than one real tenant's admin key).
-// Scoped per tenant below by the signed-in `apiKey` itself (`useAuth`) --
-// already the stable per-tenant identifier this whole dashboard's
-// "signed in" model is built on (see `docs/DECISIONS.md` P3-006/
-// `getStoredApiKey`), available synchronously with no extra request.
-// It's a credential, but one already sitting in this same browser's
-// `sessionStorage` in plaintext (`src/api/client.ts`) -- putting it in a
-// `localStorage` *key name* (never its value) doesn't expose anything a
-// same-origin script/devtools session couldn't already read directly.
+// Scoped per tenant below by a one-way hash of the signed-in `apiKey`
+// (`useAuth`) -- NOT the raw key: a Codex review on this PR correctly
+// flagged that putting the full admin API key into a `localStorage` key
+// *name* persists it (unlike the app's own `sessionStorage` credential,
+// which clears on sign-out/tab close) where a later same-origin script,
+// or anyone with access to that browser profile, could recover it. The
+// hash is one-way (can't be turned back into the key) and still gives a
+// stable per-tenant identifier with no extra network request.
 const DISMISSED_KEY = 'supportdesk.onboardingDismissed'
 const WIDGET_INSTALLED_KEY = 'supportdesk.widgetInstalledAck'
 
+/** FNV-1a, 32-bit -- not cryptographic, but one-way for this purpose: a
+ * stable, non-reversible identifier derived from the API key, safe to
+ * persist in `localStorage` (unlike the key itself). No dependency, no
+ * async `SubtleCrypto` round-trip needed for what's just a cache-key
+ * suffix. */
+function hashApiKey(value: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16)
+}
+
 function dismissedKeyFor(apiKey: string) {
-  return `${DISMISSED_KEY}.${apiKey}`
+  return `${DISMISSED_KEY}.${hashApiKey(apiKey)}`
 }
 
 function widgetInstalledKeyFor(apiKey: string) {
-  return `${WIDGET_INSTALLED_KEY}.${apiKey}`
+  return `${WIDGET_INSTALLED_KEY}.${hashApiKey(apiKey)}`
 }
 
 interface Step {

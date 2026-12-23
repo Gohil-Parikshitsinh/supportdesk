@@ -2452,3 +2452,34 @@ possible change (no new field on `EvalCase` needed -- `category` is
 already the per-case "what is this testing" signal), and fixes the
 metric to mean what its name and the Eval page's label ("Correct
 escalation") both claim it means.
+
+## W4C-007: `OnboardingChecklist`'s per-tenant scoping used the raw
+admin API key -- hashed instead, after Codex review on PR #12
+
+**Context**: the Codex bot's review of this track's own PR (#12, which
+implemented W4C-005 above) correctly flagged that `dismissedKeyFor`/
+`widgetInstalledKeyFor` put the full admin API key into a `localStorage`
+key *name*. Unlike this app's own credential storage (`sessionStorage`,
+cleared on tab close/sign-out -- `docs/DECISIONS.md` P3-006),
+`localStorage` persists indefinitely, so this left an admin credential
+recoverable (via `Object.keys(localStorage)`) by a later same-origin
+script or anyone with access to that browser profile, even after
+sign-out.
+
+**Fixed**: added a small FNV-1a (32-bit) one-way hash
+(`hashApiKey` in `web/src/components/common/OnboardingChecklist.tsx`)
+and hash the `apiKey` before using it in either key, instead of using
+it raw. Not cryptographic, but one-way for this purpose (not
+practically reversible back to the original key from casual
+inspection) and keeps the scoping fully synchronous (no `SubtleCrypto`
+round-trip, no extra render before the checklist can appear). Test:
+extended `web/src/components/common/OnboardingChecklist.test.tsx` with
+an assertion that no `localStorage` key ever contains the raw admin API
+key after dismissing, while a `supportdesk.onboardingDismissed.*` key
+still exists.
+
+**Reason**: smallest change that removes the actual credential from
+persistent storage while keeping the fix's other properties (stable
+per-tenant scoping, synchronous, no extra network request) exactly as
+W4C-005 already settled on -- swapping in a hash is strictly additive
+to that design, not a rework of it.

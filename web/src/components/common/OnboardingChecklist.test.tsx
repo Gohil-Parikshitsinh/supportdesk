@@ -46,4 +46,17 @@ describe('OnboardingChecklist is scoped per tenant', () => {
     // checklist must come back, not stay hidden because of Kapda's.
     await waitFor(() => expect(screen.getByText('Get set up')).toBeInTheDocument())
   })
+
+  it('never puts the raw admin API key into a localStorage key name (Codex finding on this PR)', async () => {
+    const user = userEvent.setup()
+    setStoredApiKey(KAPDA.adminKey)
+    renderWithProviders(<Harness />)
+
+    await waitFor(() => expect(screen.getByText('Get set up')).toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: /hide setup checklist/i }))
+
+    const keys = Object.keys(window.localStorage)
+    expect(keys.some((k) => k.includes(KAPDA.adminKey))).toBe(false)
+    expect(keys.some((k) => k.startsWith('supportdesk.onboardingDismissed.'))).toBe(true)
+  })
 })
