@@ -207,23 +207,38 @@ async def _get_chunk_content(
     return content
 
 
+async def _one_source_for_grounding(
+    client: httpx.AsyncClient, base_url: str, admin_key: str, citation: dict[str, Any]
+) -> str:
+    chunk_id = citation.get("chunk_id")
+    content = (
+        await _get_chunk_content(client, base_url, admin_key, str(chunk_id)) if chunk_id else None
+    )
+    return content if content is not None else str(citation.get("label", ""))
+
+
 async def _sources_for_grounding(
     client: httpx.AsyncClient, base_url: str, admin_key: str, citations: list[dict[str, Any]]
 ) -> list[str]:
     """The judge's `sources` argument: the real cited chunk text when it
     can be fetched, falling back to the citation label (the old,
     label-only behaviour) when it can't -- never a blank string for a
-    citation that does exist."""
-    sources: list[str] = []
-    for c in citations:
-        chunk_id = c.get("chunk_id")
-        content = (
-            await _get_chunk_content(client, base_url, admin_key, str(chunk_id))
-            if chunk_id
-            else None
+    citation that does exist.
+
+    W4B-015 (Codex review round 4, PR #13): fetched *concurrently*
+    (`asyncio.gather`), not one at a time -- a tenant's `retrieval.
+    rerank_top_n` config can be as high as 50 (`app/schemas/retrieval.py`
+    caps it there), and a serial loop of up to `CHUNK_FETCH_TIMEOUT_
+    SECONDS` each could on its own exceed `--case-timeout`'s whole
+    default budget (60s) even though the chat turn itself already
+    succeeded. Concurrent fetches bound the *aggregate* wait to roughly
+    one fetch's worth of latency, not `len(citations)` of them,
+    regardless of how many citations a case has."""
+    return list(
+        await asyncio.gather(
+            *(_one_source_for_grounding(client, base_url, admin_key, c) for c in citations)
         )
-        sources.append(content if content is not None else str(c.get("label", "")))
-    return sources
+    )
 
 
 async def run_case(

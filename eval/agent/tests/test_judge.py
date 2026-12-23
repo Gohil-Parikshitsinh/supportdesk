@@ -75,6 +75,25 @@ def test_an_uncertainty_admission_does_not_exempt_a_claim_in_the_same_sentence()
     assert alone.score == 1.0
 
 
+def test_an_uncertainty_admission_joined_by_a_semicolon_does_not_exempt_the_claim() -> None:
+    """Codex review round 4 (W4B-014): a bare semicolon (no conjunction
+    word at all) joining an uncertainty admission to a separate factual
+    assertion didn't split either -- only ", but"/"however"/etc. did."""
+    verdict = judge_grounding("I don't know; your refund was approved.", [])
+    assert verdict.total_claims == 1
+    assert verdict.supported_claims == 0
+    assert verdict.score == 0.0
+
+
+def test_a_single_clause_question_using_so_is_not_misclassified() -> None:
+    """A regression guard: the clause splitter must not be widened to
+    "and"/"so" (tried in round 4, reverted) -- splitting a single
+    question that happens to use "so" internally broke its own
+    "ends with ?" non-claim check on the fragment that lost the "?"."""
+    verdict = judge_grounding("Can you tell me your order number so I can look into this?", [])
+    assert verdict.total_claims == 0
+
+
 def test_an_unrelated_factual_claim_mentioning_the_team_is_still_scored() -> None:
     """Codex review round 2 (W4B-010): the bare substring "a member of
     our team" used to exclude *any* sentence containing it from

@@ -2628,3 +2628,45 @@ noted in W4B-002's own "Residual, out of this finding's scope" --
 `eval/agent/results/judge_agreement.json` committed with this fix is
 simply the up-to-date output of the unchanged script against today's
 code, not a new regression).
+
+## W4B-014/W4B-015: PR #13 Codex review round 4 (on this track's own PR)
+
+**Context**: a fourth `@codex review` pass on PR #13, two more valid
+findings.
+
+**W4B-014** (`eval/agent/judge.py`): W4B-013's clause splitter only
+recognized a comma followed by a contrastive conjunction word
+(but/however/although/though/yet) -- a bare semicolon with no
+conjunction at all ("I don't know; your refund was approved.") still
+didn't split, so the whole clause stayed exempted and the invented claim
+after the semicolon slipped through. **Fixed**: `_CLAUSE_SPLIT_RE` now
+also matches a semicolon on its own. **Tried and reverted in the same
+round**: widening the conjunction set to also include "and"/"so"/
+"while"/"whereas" (closer to the finding's literal wording, "beyond only
+`but`/`however` forms") -- this broke a genuine single-clause question
+that happens to use "so" internally ("Can you tell me your order number
+so I can look into this?"): splitting put the "?" on only the second
+fragment, so the first fragment no longer ended in "?" and was
+misclassified as a claim. Reverted that part; a semicolon is a much
+stronger, less ambiguous clause-boundary signal than "and"/"so" ever
+are, and resolves the finding's own concrete example. Tests:
+`eval/agent/tests/test_judge.py::
+test_an_uncertainty_admission_joined_by_a_semicolon_does_not_exempt_the_claim`
+(fails pre-fix) and `test_a_single_clause_question_using_so_is_not_
+misclassified` (a regression guard recording *why* the wider fix was
+reverted, so a future change doesn't reintroduce it unknowingly).
+
+**W4B-015** (`eval/agent/runner.py`): `_sources_for_grounding()`
+fetched each citation's chunk content one at a time; a tenant's
+`retrieval.rerank_top_n` config can be as high as 50
+(`app/schemas/retrieval.py`'s own field cap), so a case with many
+citations could serially accumulate up to `50 *
+CHUNK_FETCH_TIMEOUT_SECONDS` (W4B-011) of latency on its own, enough to
+blow through `--case-timeout`'s whole default budget even though the
+chat turn itself already succeeded. **Fixed**: fetch every citation's
+content concurrently (`asyncio.gather`), bounding the aggregate wait to
+roughly one fetch's worth of latency regardless of citation count. Test:
+`eval/agent/tests/test_runner_chunk_fetch.py::
+test_sources_for_grounding_fetches_multiple_citations_concurrently`
+(5 citations each delayed 0.3s; asserts total elapsed stays under
+2x one delay -- fails pre-fix at ~1.5s, the serial sum).

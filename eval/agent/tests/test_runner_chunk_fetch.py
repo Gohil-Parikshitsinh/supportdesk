@@ -110,3 +110,39 @@ def test_chunk_fetch_does_not_retry_and_stays_well_under_the_case_timeout() -> N
     assert sources == ["Refund Policy §2.1"]
     assert route.call_count == 1
     assert elapsed < 2.0
+
+
+@respx.mock
+def test_sources_for_grounding_fetches_multiple_citations_concurrently() -> None:
+    """Codex review round 4 (W4B-015): a tenant's `retrieval.
+    rerank_top_n` can be as high as 50 (app/schemas/retrieval.py) --
+    fetching each citation's chunk one at a time, each up to
+    `CHUNK_FETCH_TIMEOUT_SECONDS`, could on its own exceed
+    `--case-timeout`'s whole default budget. Concurrent fetches must
+    bound the *aggregate* wait to roughly one fetch's latency, not
+    `len(citations)` of them."""
+    _chunk_content_cache.clear()
+    per_fetch_delay = 0.3
+    chunk_ids = [f"chunk-concurrent-{i}" for i in range(5)]
+
+    async def _delayed_response(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(per_fetch_delay)
+        return httpx.Response(200, json={"content": f"content for {request.url}"})
+
+    for chunk_id in chunk_ids:
+        respx.get(f"{BASE_URL}/v1/documents/chunks/{chunk_id}").mock(
+            side_effect=_delayed_response
+        )
+    citations = [
+        {"chunk_id": chunk_id, "document_id": "doc-1", "label": f"label-{chunk_id}"}
+        for chunk_id in chunk_ids
+    ]
+
+    started = time.monotonic()
+    sources = asyncio.run(_run_sources(citations))
+    elapsed = time.monotonic() - started
+
+    assert len(sources) == 5
+    # A serial loop would take at least 5 * per_fetch_delay (~1.5s); a
+    # concurrent one stays close to a single delay.
+    assert elapsed < per_fetch_delay * 2

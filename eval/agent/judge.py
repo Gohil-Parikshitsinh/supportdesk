@@ -98,11 +98,21 @@ class GroundingVerdict:
 # appeared in from claim-scoring -- so "I don't know, but your refund
 # was approved." was excluded wholesale, letting the second half's
 # invented, uncited claim slip through as "no claim at all". Split each
-# sentence further on a contrastive conjunction (", but", "however",
-# ...) before classifying, so an uncertainty admission only exempts its
-# own clause, not whatever factual assertion follows it in the same
-# sentence.
-_CLAUSE_SPLIT_RE = re.compile(r"\s*,?\s*\b(?:but|however|although|though|yet)\b\s*")
+# sentence further on a clause boundary before classifying, so an
+# uncertainty admission only exempts its own clause, not whatever
+# factual assertion follows it in the same sentence.
+#
+# W4B-014 (Codex review round 4, PR #13): a bare semicolon (no
+# conjunction word at all -- "I don't know; your refund was approved.")
+# didn't split either. Matches a semicolon on its own, in addition to a
+# comma followed by a contrastive conjunction. Deliberately *not*
+# widened to "and"/"so" too (tried and reverted): splitting on those
+# broke a single clause that happens to use one internally -- e.g. "Can
+# you tell me your order number so I can look into this?" split into two
+# pieces, the first of which then no longer ends with "?" and was
+# misclassified as a claim. A semicolon is a much stronger, less
+# ambiguous clause-boundary signal than "and"/"so" ever are.
+_CLAUSE_SPLIT_RE = re.compile(r"\s*;\s*|\s*,?\s*\b(?:but|however|although|though|yet)\b\s*")
 
 
 def _is_claim(clause: str) -> bool:
