@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.secrets.service import decrypt_secret_ref
 from app.services.tools.service import get_tool_by_name
+from app.services.tools.ssrf_guard import UnsafeToolUrlError, assert_safe_tool_execution_url
 
 TIMEOUT_SECONDS = 10.0
 MAX_RETRIES = 2
@@ -92,6 +93,18 @@ async def call_tool(
         path = path.replace("{" + name + "}", str(value))
 
     url = tool.base_url.rstrip("/") + path
+
+    # W4A-010: validate the actual destination right before sending the
+    # request -- not just once, back when the tool's spec was imported
+    # (`app/services/tools/openapi_import.py` only ever validates the
+    # *spec* URL, never the `servers`/base URL the spec declares, which a
+    # legitimately-hosted spec can still point anywhere, including a
+    # loopback/private/link-local address or the cloud metadata endpoint,
+    # 169.254.169.254). Re-resolves DNS fresh every call.
+    try:
+        assert_safe_tool_execution_url(url)
+    except UnsafeToolUrlError as exc:
+        raise ToolCallError(f"Refusing to call {tool_name!r}: {exc}") from exc
 
     headers = {"Idempotency-Key": str(uuid.uuid4())}
     if tool.secret_ref:

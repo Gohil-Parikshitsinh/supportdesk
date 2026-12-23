@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.identity import mint_customer_token, verify_customer_token
 from app.agent.ws_messages import (
     WSAgentStep,
     WSErrorMessage,
@@ -35,11 +36,11 @@ from app.agent.ws_messages import (
 )
 from app.contracts.handoff import redis_channel_for
 from app.contracts.models import TurnResult
-from app.core.auth import AuthContext, get_current_auth
+from app.core.auth import AuthContext, get_current_auth, require_scope
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.redis import get_redis
-from app.core.security import hash_api_key
+from app.core.security import ADMIN_SCOPE, hash_api_key
 from app.db.session import get_db, get_session_factory, set_tenant_context
 from app.models.tenant import Tenant
 from app.schemas.common import error_responses
@@ -52,7 +53,61 @@ class ChatMessageRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     text: str = Field(min_length=1, max_length=4000)
     customer_ref: str | None = None
+    # A server-issued identity for `customer_ref` -- see
+    # docs/CONTRACTS.md "Customer identity" (W4A-001) and
+    # `app/agent/identity.py`. Minted by the tenant's own backend via
+    # `POST /v1/chat/customer-tokens` (admin scope); a widget caller with
+    # no valid token here gets an *unverified* `customer_ref` -- display
+    # only, never trusted for an ownership-scoped tool call (see
+    # `app/agent/policy.py`).
+    customer_token: str | None = None
     client_msg_id: str = Field(min_length=1, max_length=200)
+
+
+class CustomerTokenRequest(BaseModel):
+    customer_ref: str = Field(min_length=1, max_length=200)
+
+
+class CustomerTokenResponse(BaseModel):
+    customer_token: str
+    customer_ref: str
+
+
+@router.post(
+    "/customer-tokens",
+    response_model=CustomerTokenResponse,
+    status_code=201,
+    responses=error_responses(401, 403),
+)
+async def mint_customer_token_endpoint(
+    body: CustomerTokenRequest,
+    auth: AuthContext = Depends(require_scope(ADMIN_SCOPE)),
+) -> CustomerTokenResponse:
+    """Admin-scope only: the tenant's own backend calls this (after it has
+    authenticated its end user by whatever means it already uses) to mint
+    a token for `POST /v1/chat/messages`'s `customer_token` field, so a
+    widget conversation can carry a *verified* customer identity -- see
+    docs/CONTRACTS.md "Customer identity"."""
+    token = mint_customer_token(auth.tenant_id, body.customer_ref)
+    return CustomerTokenResponse(customer_token=token, customer_ref=body.customer_ref)
+
+
+def _resolve_identity(
+    auth: AuthContext, customer_ref: str | None, customer_token: str | None
+) -> tuple[str | None, bool]:
+    """Returns `(customer_ref, identity_verified)`. An admin-scope caller
+    is already a trusted tenant-side actor (the dashboard chat
+    playground, or another admin-key integration) -- its customer_ref
+    needs no separate token. A widget caller is verified only by a valid
+    `customer_token` minted for *this* tenant; an invalid/expired/absent
+    token leaves `customer_ref` as an unverified display label."""
+    if ADMIN_SCOPE in auth.scopes:
+        return customer_ref, True
+    if customer_token:
+        verified_ref = verify_customer_token(customer_token, auth.tenant_id)
+        if verified_ref is not None:
+            return verified_ref, True
+    return customer_ref, False
 
 
 async def _tenant_slug(session: AsyncSession, tenant_id: uuid.UUID) -> str:
@@ -67,6 +122,9 @@ async def post_chat_message(
     session: AsyncSession = Depends(get_db),
 ) -> TurnResult:
     tenant_slug = await _tenant_slug(session, auth.tenant_id)
+    customer_ref, identity_verified = _resolve_identity(
+        auth, body.customer_ref, body.customer_token
+    )
     try:
         return await run_turn(
             session,
@@ -74,8 +132,9 @@ async def post_chat_message(
             tenant_slug=tenant_slug,
             conversation_id=body.conversation_id,
             text=body.text,
-            customer_ref=body.customer_ref,
+            customer_ref=customer_ref,
             client_msg_id=body.client_msg_id,
+            identity_verified=identity_verified,
         )
     except ConversationNotFoundError as exc:
         raise AppError(404, "not_found", "Conversation not found") from exc
@@ -156,14 +215,18 @@ async def _run_one_turn(
     async with session_factory() as session:
         await set_tenant_context(session, auth.tenant_id)
         tenant_slug = await _tenant_slug(session, auth.tenant_id)
+        customer_ref, identity_verified = _resolve_identity(
+            auth, raw.get("customer_ref"), raw.get("customer_token")
+        )
         return await run_turn(
             session,
             tenant_id=auth.tenant_id,
             tenant_slug=tenant_slug,
             conversation_id=conversation_id,
             text=str(raw.get("text", "")),
-            customer_ref=raw.get("customer_ref"),
+            customer_ref=customer_ref,
             client_msg_id=str(raw.get("client_msg_id", "")),
+            identity_verified=identity_verified,
         )
 
 

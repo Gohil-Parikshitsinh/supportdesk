@@ -19,7 +19,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.ws_messages import WSHandoffEnded, WSHandoffStarted, WSHumanMessage
@@ -187,21 +187,38 @@ class ProductionHandoffService:
         tenant_id: uuid.UUID,
         *,
         status: HandoffStatus | None,
-        cursor: datetime | None,
+        cursor: tuple[datetime, uuid.UUID] | None,
         limit: int,
-    ) -> tuple[list[dict[str, Any]], datetime | None]:
+    ) -> tuple[list[dict[str, Any]], tuple[datetime, uuid.UUID] | None]:
+        """W4A-008: the cursor is `(created_at, id)`, not `created_at`
+        alone -- `created_at` isn't unique (two handoffs can share the
+        same timestamp, especially with a small page size and a burst of
+        escalations), so comparing on it alone can skip rows that share
+        the boundary row's exact timestamp: the old `WHERE created_at <
+        cursor` excludes *every* row at that timestamp, including ones
+        never actually returned on the previous page. `id` (the primary
+        key) is a stable tie-breaker, and Postgres row-value comparison
+        (`tuple_(...)  < (...)`) gives exactly the right keyset-pagination
+        semantics for the `(created_at DESC, id DESC)` ordering below:
+        "continue strictly after the last row of the previous page",
+        never "after this timestamp" alone."""
         async with self._session_factory() as session:
             await set_tenant_context(session, tenant_id)
             query = select(Handoff).order_by(Handoff.created_at.desc(), Handoff.id.desc())
             if status is not None:
                 query = query.where(Handoff.status == status)
             if cursor is not None:
-                query = query.where(Handoff.created_at < cursor)
+                query = query.where(tuple_(Handoff.created_at, Handoff.id) < cursor)
             query = query.limit(limit + 1)
 
             rows = list((await session.execute(query)).scalars().all())
-            next_cursor = rows[limit].created_at if len(rows) > limit else None
+            has_more = len(rows) > limit
             rows = rows[:limit]
+            # The cursor for the *next* page is built from the LAST row
+            # actually returned on *this* page (not the first row of the
+            # next page) -- resuming from any other point risks skipping
+            # or re-showing rows if one is inserted/deleted between pages.
+            next_cursor = (rows[-1].created_at, rows[-1].id) if has_more and rows else None
 
             conversation_ids = [h.conversation_id for h in rows]
             conversations: dict[uuid.UUID, Conversation] = {}
@@ -227,28 +244,58 @@ class ProductionHandoffService:
     async def claim(
         self, tenant_id: uuid.UUID, handoff_id: uuid.UUID, agent_name: str
     ) -> dict[str, Any]:
+        """W4A-007: claiming is one atomic conditional `UPDATE ... WHERE
+        status = 'open'` -- not a read-then-write (`SELECT` the handoff,
+        check its status in Python, then `UPDATE`), which left a window
+        for two concurrent claims on the same open handoff to both read
+        `status == open` before either write landed, so both would
+        "succeed" and the second claim would silently overwrite the
+        first's `assigned_to`. Postgres evaluates the `WHERE` against each
+        row's committed state as part of the single UPDATE statement, so
+        exactly one concurrent claim can ever match it; the loser's
+        `rowcount` is 0 and gets a clean 409 (`HandoffConflictError`),
+        never a silent overwrite."""
         async with self._session_factory() as session:
             await set_tenant_context(session, tenant_id)
-            handoff = await self._get(session, handoff_id)
+            # Make sure the id exists at all before attempting the
+            # conditional update, so an unknown id still reports 404
+            # (not folded into the generic "couldn't claim" 409 below).
+            await self._get(session, handoff_id)
 
-            if handoff.status == HandoffStatus.claimed:
-                if handoff.assigned_to == agent_name:
-                    conversation = await session.get(Conversation, handoff.conversation_id)
-                    preview = await self._last_message_preview(session, handoff.conversation_id)
-                    return _handoff_dict(
-                        handoff,
-                        customer_ref=conversation.customer_ref if conversation else None,
-                        last_message_preview=preview,
+            now = datetime.now(UTC)
+            result = await session.execute(
+                update(Handoff)
+                .where(Handoff.id == handoff_id, Handoff.status == HandoffStatus.open)
+                .values(status=HandoffStatus.claimed, assigned_to=agent_name, claimed_at=now)
+                .returning(Handoff.id)
+            )
+            won_the_claim = result.scalar_one_or_none() is not None
+
+            if not won_the_claim:
+                # Either already claimed (by this agent -- idempotent
+                # success -- or another -- 409) or already resolved
+                # (409). Re-reading here is purely to pick which response
+                # to return; it decides nothing about who "won" (the
+                # atomic UPDATE above already settled that).
+                handoff = await self._get(session, handoff_id)
+                if handoff.status == HandoffStatus.claimed:
+                    if handoff.assigned_to == agent_name:
+                        conversation = await session.get(Conversation, handoff.conversation_id)
+                        preview = await self._last_message_preview(
+                            session, handoff.conversation_id
+                        )
+                        return _handoff_dict(
+                            handoff,
+                            customer_ref=conversation.customer_ref if conversation else None,
+                            last_message_preview=preview,
+                        )
+                    raise HandoffConflictError(
+                        "Handoff is already claimed by another agent.",
+                        assigned_to=handoff.assigned_to,
                     )
-                raise HandoffConflictError(
-                    "Handoff is already claimed by another agent.", assigned_to=handoff.assigned_to
-                )
-            if handoff.status == HandoffStatus.resolved:
                 raise HandoffConflictError("Handoff is already resolved.")
 
-            handoff.status = HandoffStatus.claimed
-            handoff.assigned_to = agent_name
-            handoff.claimed_at = datetime.now(UTC)
+            handoff = await self._get(session, handoff_id)
             session.add(
                 AuditLog(
                     tenant_id=tenant_id,

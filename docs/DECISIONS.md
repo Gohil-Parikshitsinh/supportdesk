@@ -2220,3 +2220,268 @@ without touching anything outside the allowed edit paths -- regenerating
 a committed-but-generated file to match its already-correct source,
 rather than leaving an unrelated pre-existing CI failure blocking the
 merge.
+
+## Wave 4 Track A: real-LLM bug + Codex findings on PR #1/#10
+
+## W4A-001: `plan_node`'s `response.text` was the real-LLM bug; fixed with a `{answer, confidence}` schema and server-verified customer identity
+
+**Context**: with a real LLM (`LLM_PROVIDER=openai_compatible`, e.g.
+Gemini), the agent's reply was literally the text `{"confidence": 1.0}`.
+`plan_node` (`app/agent/graph.py`) asked for a `response_schema`
+describing only `confidence` and read the customer-visible answer from
+`response.text` -- for a real OpenAI-compatible call honoring
+`response_format: json_schema`, `.text` *is* the entire raw JSON message
+content (see `app/llm/openai_compatible.py`), not plain text.
+`FakeLLM`'s scripted `.text`/`.parsed` are independent fields, so no
+test using it ever actually went through that "real client" code path --
+the bug shipped untested.
+
+Separately, and found while fixing the above: `app/agent/policy.py`'s
+ownership check (step 5) compared a resource's owner against
+`customer_ref` -- a field the caller supplies on `POST /v1/chat/messages`
+with zero verification. A widget key could start a brand-new
+conversation claiming any `customer_ref` (including a real customer's
+own) and have an ownership-scoped tool call (`get_loan`, `get_order`,
+`update_appointment`, ...) execute purely because the strings matched.
+
+**Fixed**:
+- `graph.py`: `CONFIDENCE_SCHEMA` -> `PLAN_SCHEMA` (`{answer: string,
+  confidence: number}`, both required). `answer_text` is read from
+  `response.parsed["answer"]`, falling back to `response.text` only when
+  there's no usable parsed `answer` (a tool-call turn, or a plain-text
+  provider/FakeLLM rule) -- with a defensive last resort that tries
+  `json.loads(response.text)` itself if it still looks like a JSON
+  object, so a raw schema blob can never reach the customer regardless of
+  which client/provider produced it.
+- `app/contracts/testing.py::FakeLLM` gained a `realistic=True` mode:
+  whenever a rule matches a `response_schema` call and proposes no tool
+  call, `.text` becomes `json.dumps(rule.parsed)` and `.parsed` is
+  derived from `.text` by `json.loads` -- the same one-way derivation a
+  real client performs, forcing tests through the actual parsing path
+  production hits instead of trusting two independently-scripted fields.
+  Regression test: `tests/test_realistic_llm_regression.py`.
+- `app/llm/anthropic_client.py`: `response_schema` + real `tools` together
+  (needed now that `plan` wants both a structured `{answer, confidence}`
+  shape *and* the ability to call a business tool) no longer forces the
+  synthetic schema tool and silently drops the real ones -- the schema
+  tool is offered *alongside* them with `tool_choice: auto`, letting the
+  model pick either, matching `OpenAICompatibleLLM`'s `response_format` +
+  `tools` behavior. Only forced when no real tools are on offer at all
+  (`route`/injection classifier/grounding judge).
+- Checked every other `response_schema` caller (`route_node`, the
+  injection classifier, the grounding judge): all three already read
+  `response.parsed`, never `response.text` -- no change needed there.
+- Customer identity (see docs/CONTRACTS.md "Customer identity"):
+  `app/agent/identity.py` (Fernet-based `customer_token`, minted via the
+  new admin-scoped `POST /v1/chat/customer-tokens`), `ValidationContext.
+  identity_verified`/`AgentState.identity_verified` threaded through
+  `app/agent/facts.py`/`app/agent/graph.py`, and `app/agent/policy.py`
+  step 5 now escalates (never executes) an ownership-scoped tool call
+  when identity isn't verified, only comparing/denying on an actual
+  mismatch once it is. An admin-scope caller is always treated as
+  verified (it's already a trusted tenant-side credential); a
+  widget-scope caller needs a valid `customer_token`.
+
+**Reason**: the schema/parsing fix is the direct, minimal correction of
+the root cause; the identity fix was the safer call once the ownership
+check's actual trust boundary was examined while fixing the schema bug
+-- a `customer_ref`-string-match-only check is exploitable by any widget
+key regardless of the JSON-rendering bug, so leaving it as "deny on
+mismatch, allow on match" (rather than "escalate without a verified
+identity, deny on a verified mismatch") would have left the real
+vulnerability in place under a different, more defensible-looking
+heading.
+
+## W4A-002: see W4A-001 (AnthropicLLM `tool_choice` fix is the same PR/commit)
+
+## W4A-003: webhook delivery and document ingestion enqueue their Celery task only after their own transaction commits
+
+**Context** (PR #10 Codex finding, confirmed still present on `main`):
+`app/services/webhooks/service.py::_dispatch` and
+`app/routers/documents.py`'s upload endpoint both called `.send_task()`
+(`enqueue_deliver_webhook`/`enqueue_ingest_document`) *before* their
+caller's `session.commit()` ran. A worker that dequeues immediately
+(Celery's broker is Redis; round-trip latency to it can easily beat a
+Postgres commit) opens its own session/connection and, under READ
+COMMITTED, genuinely cannot see a row from a transaction that hasn't
+committed yet -- the task then silently no-ops (`run_ingestion` returns
+early on `document is None`; `_deliver_once` returns `{"status":
+"skipped", ...}`) rather than erroring loudly: a delivery/ingestion stuck
+pending with nothing in the logs to explain why.
+
+**Fixed**: `app/core/celery_client.py::run_after_commit(session,
+callback)` -- a one-shot (`once=True`) `after_commit` SQLAlchemy event
+listener on that specific session instance. `_dispatch` and the new
+`enqueue_ingest_document_after_commit` (`app/services/ingestion/
+enqueue.py`) register the real enqueue call through it instead of
+calling it inline. No caller needed to change *when* it commits --
+whichever commit already ends that transaction (an explicit one, or
+`get_db()`'s own wrapping commit) is what now triggers the enqueue.
+Tests: `tests/test_enqueue_after_commit.py` (asserts the enqueue hasn't
+fired right after the service call returns, has fired exactly once after
+`session.commit()`, and that an eagerly-run ingestion task immediately
+after that point actually finds and processes the row).
+
+**Reason**: a generic "run after commit" hook, not a hand-rearrangement
+of each call site's commit timing, so it's correct regardless of which
+later `commit()` call actually ends the transaction (an explicit one in
+a service method, or FastAPI's `get_db()` dependency committing after
+the endpoint returns) and needs no caller-side changes beyond the one
+enqueue-call substitution.
+
+## W4A-004: raw (unmasked) text reached the injection-classifier LLM call
+
+**Context** (PR #1 Codex finding, confirmed still present on `main`):
+`app/guardrails/service.py::ProductionGuardrails.guard_input` computed
+`masked_text` (PII-redacted) but then called
+`self._injection.score(text)` -- the *raw*, unmasked input --
+`InjectionDetector.score()` forwards its argument straight into an LLM
+prompt whenever the heuristic layer's own score lands in the "unsure"
+band (`app/guardrails/injection.py`), so any PII in that band's message
+(an email, a phone number, ...) reached the LLM unmasked.
+
+**Fixed**: score `masked_text` instead of `text`. The heuristic layer's
+regex/keyword patterns match identically either way (none key off the
+PII itself). Test:
+`tests/test_production_guardrails.py::test_guard_input_sends_masked_text_not_raw_pii_to_the_injection_classifier`
+(a message engineered to land exactly in the default `[0.2, 0.6)` unsure
+band, asserting the PII never appears in any message the FakeLLM-backed
+classifier call received).
+
+**Reason**: one-line reorder, no behavior change to the injection
+score/verdict itself (masking doesn't change which heuristic categories
+match) -- the minimal fix for "never send unmasked PII to an LLM call".
+
+## W4A-005: turn-local usage counters weren't reset at the start of each new turn
+
+**Context** (PR #10 Codex finding, confirmed still present on `main`):
+LangGraph's checkpointer persists `AgentState` *across* turns of the same
+conversation (keyed by `thread_id` = conversation_id). `guard_node`
+(`app/agent/graph.py`) already resets several turn-scoped keys
+(`tool_loop_count`, `actions`, `citations`, ...) at the start of every
+turn, but not `usage_input_tokens`/`usage_output_tokens`/
+`tool_call_count` -- so `route_node`/`plan_node`'s `state.get(...) +
+response.usage...` kept accumulating every earlier turn's total forward,
+forever inflating the `usage_events` row `run_turn` writes for each
+later turn.
+
+**Fixed**: `guard_node` now also resets `usage_input_tokens`,
+`usage_output_tokens` and `tool_call_count` to `0` in its own update dict,
+same pattern as its existing resets. Test:
+`tests/test_agent_usage_reset.py` (two turns in one conversation; turn
+2's recorded `usage_events` quantity equals turn 2's own measured LLM
+input tokens, not turn 1 + turn 2).
+
+**Reason**: fixed at the one place every turn already resets its
+turn-scoped state, rather than special-casing usage accounting
+elsewhere -- consistent with the existing pattern, smallest possible
+diff.
+
+## W4A-006: vault placeholder-index allocation raced under concurrent first-use of different values
+
+**Context** (PR #1 Codex finding, confirmed still present on `main`):
+`VaultService.get_or_create_placeholder` (`app/guardrails/vault.py`)
+read `COUNT(*)` for a `(tenant_id, pii_type)` pair and inserted
+`count + 1` with no locking. Two concurrent first-uses of two
+*different* raw values for the same pair could both read the same count
+and race to insert the same `placeholder_index`; the existing
+`IntegrityError` recovery only re-reads by the failing request's own
+`value_hash`, which only helps when the *same* value raced (the other
+request's row has a different hash, so that re-read finds nothing and
+the exception propagates).
+
+**Fixed**: a transaction-scoped Postgres advisory lock
+(`pg_advisory_xact_lock(hashtext(...))`, keyed by `(tenant_id,
+pii_type)`) serializes the count-then-insert critical section, taken
+only on the "new value" path (never for the pure-read fast path), with a
+re-check for the exact value under the lock in case another request
+inserted it while this one waited. Real-Postgres concurrency test:
+`tests/guardrails/test_vault.py::test_concurrent_first_use_of_different_values_never_collides_or_fails`
+(12 concurrent `asyncio.gather`'d allocations, distinct values, against
+the real connection pool; asserts 12 unique indices, none failing
+outside the lock's own serialization).
+
+**Reason**: an advisory lock over a hand-rolled index-collision retry
+loop -- simpler to reason about (the critical section is genuinely
+serialized, not "retry and hope"), and Postgres releases it automatically
+at commit/rollback, no explicit unlock path to get wrong.
+
+## W4A-007: handoff claim was read-then-write, not atomic
+
+**Context** (PR #1 Codex finding, confirmed still present on `main`):
+`ProductionHandoffService.claim` (`app/handoff/service.py`) `SELECT`ed the
+handoff, checked its status in Python, then wrote `status=claimed` --
+two concurrent claims on the same `open` handoff could both read
+`status == open` before either write landed, so both could "succeed",
+the second silently overwriting the first's `assigned_to`.
+
+**Fixed**: one atomic conditional `UPDATE handoffs SET status=claimed,
+assigned_to=..., claimed_at=... WHERE id=... AND status='open' RETURNING
+id`; the loser's `rowcount` is 0 and gets a clean `HandoffConflictError`
+(409), never a silent overwrite. A follow-up `SELECT` only decides which
+response/error to return (idempotent re-claim by the same agent vs. 409
+for another agent vs. already-resolved), never who "won". Real-Postgres
+concurrency test: `tests/test_handoff_api.py::test_concurrent_claims_by_two_agents_exactly_one_wins`
+(two independent `ProductionHandoffService` instances, each opening its
+own real session; an explicit barrier on each's first DB read
+deterministically reproduces "both have read the handoff before either
+writes" regardless of real-world timing, since a plain `asyncio.gather`
+on two fast local calls often doesn't reliably hit that window).
+
+**Reason**: the atomic `UPDATE ... WHERE` pattern is the standard fix for
+exactly this shape of race and needs no new locking primitive -- Postgres
+itself serializes concurrent `UPDATE`s on the same row.
+
+## W4A-008: handoff list pagination could skip rows sharing a `created_at`
+
+**Context** (PR #1 Codex finding, confirmed still present on `main`):
+`ProductionHandoffService.list_handoffs`'s cursor was `created_at` alone
+(`WHERE created_at < cursor`) -- not unique, so a page boundary that fell
+inside a group of handoffs sharing the exact same timestamp (a burst of
+escalations in the same second, or in this fix's test, deliberately
+seeded) excluded *every* row at that timestamp from the next page,
+including ones never actually shown on the previous page.
+
+**Fixed**: cursor is now `(created_at, id)`, compared with Postgres
+row-value comparison (`tuple_(created_at, id) < (cursor_created_at,
+cursor_id)`), `id` (the primary key) as a stable tie-breaker; built from
+the *last row actually returned* on the current page, matching the
+`(created_at DESC, id DESC)` ordering already used. The opaque
+`next_cursor`/`cursor` string's encoding changed (now `"<iso-ts>|<uuid>"`)
+-- see docs/CONTRACTS.md "Handoff pagination cursor"; it was never a
+documented shape, only ever meant to be passed back verbatim. Test:
+`tests/test_handoff_api.py::test_pagination_with_colliding_created_at_sees_every_row_exactly_once`
+(5 handoffs seeded with an identical `created_at`, paged with
+`limit=2`, every row seen exactly once).
+
+**Reason**: standard keyset-pagination fix (a unique tie-breaker column
+alongside the non-unique sort key) -- minimal, doesn't change the
+endpoint's documented request/response shape.
+
+## W4A-009: grounding judge could pass an answer whose claim list only partially covered its sentences
+
+**Context** (PR #1 Codex finding, confirmed still present on `main`):
+`GroundingJudge.check` (`app/guardrails/grounding.py`) scored
+`supported_count / len(factual)` over only the claims the judge's
+response actually returned -- a sentence the judge's `claims` list never
+mentioned at all (a partial/incomplete response) was simply never
+counted, implicitly "supported" by omission rather than failing the
+"every sentence must be covered" requirement.
+
+**Fixed**: after parsing the judge's claims, checks that their indices
+cover every sentence (`{c.index for c in claims} == set(range(len(
+sentences)))`); incomplete coverage falls back to the independent regex
+citation-marker heuristic (which itself checks every sentence) rather
+than trusting a partial verdict. Test:
+`tests/guardrails/test_grounding.py::test_partial_claim_list_falls_back_rather_than_passing_uncovered_sentences`
+(a judge response covering only 1 of 3 sentences; pre-fix this passed as
+fully grounded, post-fix it falls back and correctly flags the two
+uncovered sentences as unsupported).
+
+**Reason**: falling back to the heuristic (rather than, say, treating
+uncovered sentences as automatically unsupported) reuses the existing
+"judge response is unusable" recovery path this code already has for a
+missing/malformed response, rather than adding a second, different
+partial-trust policy.
+
+## W4A-010: see docs/CONTRACTS.md "Tool execution SSRF guard" (PR #10 Codex finding, confirmed still present on `main`) -- `app/services/tools/client.py::call_tool` sent every request to `tool.base_url` with no destination validation at all; fixed by re-checking (fresh DNS resolution, same private/loopback/link-local/reserved-address rejection logic as the existing import-time guard) immediately before every actual request, against a new `allowed_tool_execution_hosts` allowlist.

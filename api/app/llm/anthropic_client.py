@@ -1,14 +1,26 @@
 """`AnthropicLLM`: Claude via the Messages API.
 
 Structured output has no first-class "response_format" in Anthropic's
-API; when `response_schema` is given, this forces a single synthetic
-tool call (`tool_choice={"type": "tool", "name": "respond_with_schema"}`)
-whose `input_schema` *is* `response_schema`, and returns its `input` as
-`parsed`. Anthropic's API does not support forcing one tool while also
-leaving others available for free choice in the same call, so
-`response_schema` and `tools` are mutually exclusive on a single call --
-the agent graph never needs both at once (see `app/agent/graph.py`:
-`route` asks for structured output only; `plan` passes `tools` only).
+API; when `response_schema` is given, this adds a synthetic tool
+(`_SCHEMA_TOOL_NAME`) whose `input_schema` *is* `response_schema`, and
+returns its `input` as `parsed`.
+
+W4A-002 (real-LLM bug fix): earlier, this *forced* that synthetic tool
+call (`tool_choice={"type": "tool", "name": ...}`) whenever
+`response_schema` was given, silently dropping any real `tools` passed
+alongside it -- so `app/agent/graph.py`'s `plan` node (which passes both,
+since the fix for the "customer sees raw JSON" bug needs a structured
+`{answer, confidence}` shape *and* the ability to call a business tool in
+the same turn) could never actually reach a real tool through Anthropic.
+Now: when real `tools` are also given, the schema tool is offered
+*alongside* them with `tool_choice={"type": "auto"}` -- the model picks
+either, matching `OpenAICompatibleLLM`'s `response_format` + `tools`
+behavior (there too, a real tool call is never forced to also conform to
+`response_schema`). Only when `response_schema` is the *only* thing on
+offer (no real tools -- `route`/injection classifier/grounding judge,
+which always want a structured answer and never offer tools) is the
+schema tool still forced, so those callers keep a guaranteed-structured
+response.
 
 Retries (429/5xx) and the 30s timeout are the `anthropic` SDK's own
 `max_retries`/`timeout`, exactly like `OpenAICompatibleLLM`.
@@ -89,14 +101,21 @@ class AnthropicLLM:
             kwargs["system"] = system
 
         if response_schema is not None:
-            kwargs["tools"] = [
-                {
-                    "name": _SCHEMA_TOOL_NAME,
-                    "description": "Respond with exactly this JSON shape.",
-                    "input_schema": response_schema,
-                }
-            ]
-            kwargs["tool_choice"] = {"type": "tool", "name": _SCHEMA_TOOL_NAME}
+            schema_tool = {
+                "name": _SCHEMA_TOOL_NAME,
+                "description": "Respond with exactly this JSON shape when you are not "
+                "calling one of the other tools below.",
+                "input_schema": response_schema,
+            }
+            business_tools = _to_anthropic_tools(tools) or []
+            kwargs["tools"] = [*business_tools, schema_tool]
+            if business_tools:
+                # Real tools are also on offer this call -- let the model
+                # choose either, rather than forcing the schema tool and
+                # making the real ones unreachable (see module docstring).
+                kwargs["tool_choice"] = {"type": "auto"}
+            else:
+                kwargs["tool_choice"] = {"type": "tool", "name": _SCHEMA_TOOL_NAME}
         elif tools:
             kwargs["tools"] = _to_anthropic_tools(tools)
 

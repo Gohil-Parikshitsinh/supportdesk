@@ -111,6 +111,13 @@ def ctx(
     input_schema_override: dict[str, Any] | None | Any = "__default__",
     owner_customer_ref: str | None = None,
     fact_error: str | None = None,
+    # Every existing table case below predates the "verified identity"
+    # requirement (W4A-001) and is about a resource match/mismatch given
+    # an already-authenticated caller (e.g. an admin-scope dashboard
+    # call) -- default True so they keep testing exactly that, not
+    # identity verification itself. The dedicated
+    # `*-unverified-identity-escalates` cases below pass False explicitly.
+    identity_verified: bool = True,
 ) -> ValidationContext:
     schema = SCHEMAS.get(tool) if input_schema_override == "__default__" else input_schema_override
     return ValidationContext(
@@ -119,6 +126,7 @@ def ctx(
         input_schema=schema,
         owner_customer_ref=owner_customer_ref,
         fact_error=fact_error,
+        identity_verified=identity_verified,
     )
 
 
@@ -297,6 +305,17 @@ CASES: list[tuple[str, dict[str, Any], str, dict[str, Any], ValidationContext, s
         QUICKLEND, "get_loan", {"loan_id": "QL-5002"},
         ctx(tool="get_loan", owner_customer_ref=OTHER_CUSTOMER),
         "deny", "ownership.customer_ref_mismatch",
+    ),
+    (
+        # W4A-001: a widget conversation with no verified identity that
+        # merely *claims* to own QL-5001 (the owning_customer_ref fixture
+        # genuinely maps QL-5001 -> CUSTOMER, so owner == context.customer_ref
+        # here) must still escalate, never execute -- a self-reported
+        # customer_ref is never proof of ownership.
+        "quicklend-get-loan-unverified-identity-escalates-even-when-claim-matches-owner",
+        QUICKLEND, "get_loan", {"loan_id": "QL-5001"},
+        ctx(tool="get_loan", owner_customer_ref=CUSTOMER, identity_verified=False),
+        "escalate", "ownership.identity_not_verified",
     ),
     (
         "quicklend-get-emi-schedule-allows",

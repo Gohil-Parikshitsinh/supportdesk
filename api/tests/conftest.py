@@ -186,6 +186,8 @@ def fake_llm() -> Iterator[FakeLLM]:
     assert isinstance(llm, FakeLLM), "LLM_PROVIDER must be 'fake' for tests -- see api/.env"
     llm.rules = []
     llm.calls = []
+    llm.realistic = False
     yield llm
     llm.rules = []
     llm.calls = []
+    llm.realistic = False

@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable
 
 from sqlalchemy import select
+from sqlalchemy import text as sa_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -57,6 +58,42 @@ class VaultService:
             row = existing.scalar_one_or_none()
             if row is not None:
                 return placeholder_for(pii_type, row.placeholder_index)
+
+            # W4A-006: "count existing rows, then insert count+1" is a
+            # classic read-then-write race -- two concurrent first-uses
+            # of two *different* raw values for the same (tenant,
+            # pii_type) can both read the same count and both try to
+            # insert the same placeholder_index. The IntegrityError
+            # recovery below only re-reads by *this* request's own
+            # value_hash, which only helps the "same value raced twice"
+            # case (the other request's row has a different hash, so
+            # that re-read finds nothing and the exception would
+            # propagate) -- it never actually re-allocates a fresh index
+            # for the index-collision case. A transaction-scoped Postgres
+            # advisory lock, keyed by (tenant_id, pii_type), serializes
+            # the count-then-insert critical section across every
+            # concurrent allocation for that pair; it's released
+            # automatically at this transaction's commit/rollback, no
+            # explicit unlock needed. Taken only here (never for the
+            # pure-read fast path above) so unrelated/already-vaulted
+            # lookups never contend on it.
+            await session.execute(
+                sa_text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"vault_index:{tenant_id}:{pii_type}"},
+            )
+            # Another request may have inserted this exact value while
+            # this one waited for the lock -- re-check before allocating
+            # a new index for a value that's now already vaulted.
+            existing_after_lock = await session.execute(
+                select(VaultEntry).where(
+                    VaultEntry.tenant_id == tenant_id,
+                    VaultEntry.pii_type == pii_type,
+                    VaultEntry.value_hash == value_hash,
+                )
+            )
+            row_after_lock = existing_after_lock.scalar_one_or_none()
+            if row_after_lock is not None:
+                return placeholder_for(pii_type, row_after_lock.placeholder_index)
 
             count_result = await session.execute(
                 select(VaultEntry).where(

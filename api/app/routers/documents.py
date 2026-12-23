@@ -19,7 +19,7 @@ from app.services.documents.service import (
     list_documents,
 )
 from app.services.documents.storage import LocalDiskStorage, Storage
-from app.services.ingestion.enqueue import enqueue_ingest_document
+from app.services.ingestion.enqueue import enqueue_ingest_document_after_commit
 
 router = APIRouter(prefix="/v1/documents", tags=["documents"])
 
@@ -58,7 +58,11 @@ async def upload_document(
     except FileTooLargeError as exc:
         raise AppError(413, "validation_error", str(exc)) from exc
 
-    enqueue_ingest_document(
+    # W4A-003: enqueue only after this request's transaction actually
+    # commits (`get_db`'s own `await session.commit()`, after this
+    # endpoint returns) -- see `run_after_commit`'s docstring.
+    enqueue_ingest_document_after_commit(
+        session,
         tenant_id=auth.tenant_id,
         document_id=document.id,
         storage_path=document.storage_path,
