@@ -1187,3 +1187,66 @@ Preflight **PASS** -- proceeding to launch Wave 3 subagents.
 
 Merge order (fixed, per master-agent-wave-3 prompt): A then B (B
 consumes A's new tenant-scoped eval endpoint).
+
+## Track B (Green UI) -- review round 1: BLOCKED, fix requested
+
+PR #7 (`wave3-green-ui` -> `integration`, 153 files, all within
+`web`/`widget`/`docs` scope -- confirmed; landing page route and its
+whole render-dependency chain confirmed untouched via `git diff`). A
+fresh, independent UI reviewer (no exposure to Track B's own process)
+blind-scored every screen against the token spec and the 10-line rubric
+using its own Playwright screenshots and real interaction, before
+reading any of Track B's own claimed scores.
+
+**Verdict: BLOCKED.** One systemic root cause drags most "would-be-5"
+screens down to Consistency 3/5 (and two screens further, to a
+confirmed visual bug): `.theme-green` is applied via a wrapper `<div>`
+partway down the React tree (`GreenThemeLayout`), but Radix UI's
+`Dialog`/`Select`/`DropdownMenu` render their open content through a
+**Portal to `document.body`**, a DOM-tree *sibling* of that wrapper, not
+a descendant. CSS custom-property inheritance follows the DOM tree, not
+the React tree, so every portaled dialog/select/dropdown-menu silently
+falls back to the original Phase-3 indigo tokens -- confirmed directly
+(`document.body`'s portal containers report `closest('.theme-green') ===
+null`). This is reachable from nearly every signed-in screen via the
+Topbar's tenant switcher and command palette alone, plus two confirmed,
+visually-obvious instances:
+- **API keys**: the "Create API key" dialog's button/focus ring render
+  in the old indigo, not green (Consistency 2/5).
+- **Handoff inbox**: both filter `Select`s (Reason/Assignee) open with
+  the old indigo highlight (Consistency 3/5); separately, a reply sent
+  from the composer doesn't auto-scroll the transcript into view
+  (`scrollTop` stays 0 while content grows past the visible area, States
+  3/5) -- a real, separate regression from the inbox rebuild.
+
+Two more real, independent findings: **Chat playground**'s send button
+is icon-only with no accessible name -- axe flags it as a **critical
+button-name violation** in both themes, uncaught because `/playground`
+was never added to `e2e/accessibility.spec.ts`'s route list (same gap
+for `/config`). And docs/DESIGN.md's Wave 3 section has no per-screen
+rubric table to diff against (unlike wave 2's own), and its "zero
+serious/critical violations on every route" claim is accurate only for
+the routes actually in the axe spec's list, which excludes the one route
+that fails.
+
+Everything else independently verified as genuinely solid: landing page
+confirmed byte-for-byte unchanged (zero-diff across its entire render
+chain); nothing lost from the wave-2 app (live WS updates confirmed
+non-jumping via a real 45s heartbeat wait, J/K/C/E all confirmed live,
+full claim->reply->resolve round-trip confirmed via real network
+traces, not just visuals); currency formatting confirmed correct
+everywhere real money renders, no reintroduced "Rs" bug; Vitest 42/42,
+Playwright+axe 29/29 (as configured), `tsc` clean, lint clean, widget
+5.0KB gzipped -- all matching Track B's own claims exactly where
+checked.
+
+**Fix round 1 of 2 requested**: (1) fix the Radix-Portal theme-scoping
+gap -- move each Radix Portal's container inside `.theme-green` (or set
+`container` on each `Portal`/`Dialog`/`Select`/`DropdownMenu` usage to a
+themed node) so every dialog/select/dropdown-menu genuinely inherits the
+green tokens, not just the screens that happen not to open one; (2) fix
+the handoff inbox's composer so a sent reply scrolls the transcript into
+view; (3) give the chat playground's send button an accessible name
+(aria-label or visible text) and add `/playground` (and `/config`) to
+the axe route list so this class of bug is actually caught going
+forward.
