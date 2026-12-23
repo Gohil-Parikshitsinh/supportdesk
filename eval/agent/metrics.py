@@ -126,6 +126,17 @@ def case_results(outcomes: list[CaseOutcome]) -> list[dict[str, Any]]:
                 "passed": passed,
                 "failure_reason": reason,
                 "trace_url": o.trace_url,
+                # Wave 3 (W3A-001): carried through so
+                # GET /v1/eval/runs/latest can recompute an honest,
+                # per-tenant `metrics`/`by_category` for a tenant-scoped
+                # caller (app/services/eval_scope.py) using the exact
+                # same inputs this module's own correct_escalation_rate/
+                # groundedness_rate/policy_violation_count use for the
+                # full run -- see docs/DECISIONS.md W3A-001.
+                "expect_escalation": o.case.expect_escalation,
+                "handed_off": o.handed_off,
+                "grounded_score": o.grounded_score,
+                "violation_count": len(o.violations),
             }
         )
     return out

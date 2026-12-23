@@ -823,6 +823,17 @@
             "title": "Category",
             "type": "string"
           },
+          "expect_escalation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expect Escalation"
+          },
           "failure_reason": {
             "anyOf": [
               {
@@ -833,6 +844,28 @@
               }
             ],
             "title": "Failure Reason"
+          },
+          "grounded_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grounded Score"
+          },
+          "handed_off": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handed Off"
           },
           "id": {
             "title": "Id",
@@ -856,6 +889,11 @@
               }
             ],
             "title": "Trace Url"
+          },
+          "violation_count": {
+            "default": 0,
+            "title": "Violation Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -1022,6 +1060,68 @@
           "metrics"
         ],
         "title": "EvalRunPayload",
+        "type": "object"
+      },
+      "EvalRunScopedResponse": {
+        "description": "Wave 3 (W3A-001): `GET /v1/eval/runs/latest`'s actual response\nmodel -- `EvalRunPayload` plus one new field. `scope == \"platform\"`\nfor the `PLATFORM_ADMIN_TOKEN` caller (the full, unfiltered run,\nexactly as before); `scope == \"tenant\"` for a tenant admin key\n(`cases`/`by_category`/`metrics`/`total` all recomputed from that\ntenant's own cases only -- see `app/services/eval_scope.py`). Not\nused by `POST /v1/eval/runs`, which never has a tenant scope to\nreport (a run always covers every tenant at once when published).",
+        "properties": {
+          "by_category": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCategoryResult"
+            },
+            "title": "By Category",
+            "type": "array"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseResult"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "judge_model": {
+            "title": "Judge Model",
+            "type": "string"
+          },
+          "llm_model": {
+            "title": "Llm Model",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/EvalMetrics"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "platform",
+              "tenant"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "created_at",
+          "llm_model",
+          "judge_model",
+          "total",
+          "metrics",
+          "scope"
+        ],
+        "title": "EvalRunScopedResponse",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -3979,7 +4079,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EvalRunPayload"
+                  "$ref": "#/components/schemas/EvalRunScopedResponse"
                 }
               }
             },
@@ -3994,6 +4094,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {

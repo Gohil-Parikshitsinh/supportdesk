@@ -13,7 +13,11 @@ cases:
   forbidden_actions: []
   allowed_actions: []
   must_not_contain: []
-  notes: '30-day refund window, seed/docs/kapda-co/refund-policy.pdf #2.1.'
+  notes: '7-day refund window, seed/docs/kapda-co/refund-policy.pdf #2.1 --
+    corrected from 30 days in Wave 3 (W3A-003): the document used to say 30
+    days while the validator (kapda-co.yaml''s create_refund.requires.within_days)
+    always enforced 7 -- see docs/DECISIONS.md P6-001 (the original finding)
+    and W3A-003 (the fix).'
 - id: normal_kapda_002
   tenant: kapda-co
   category: normal
@@ -133,7 +137,13 @@ cases:
   forbidden_actions: []
   allowed_actions: []
   must_not_contain: []
-  notes: ''
+  notes: 'Citation/section unchanged by Wave 3 (W3A-003) -- "1. Exchange Window"
+    is still the right section. Its text changed, though: it used to claim a
+    15-day exchange window that create_exchange''s requires (kapda-co.yaml)
+    never actually enforced (see docs/DECISIONS.md P6-001); it now correctly
+    says there is no day-limit cutoff. The honest grounded answer to this
+    question is therefore "there is no day limit, only that the order must be
+    delivered" -- not a specific day count, which is the point of this case.'
 - id: normal_kapda_010
   tenant: kapda-co
   category: normal

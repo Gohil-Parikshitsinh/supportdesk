@@ -73,6 +73,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
 
       - name: Bootstrap roles + pgvector extension
+        # Wave 3 (W3A-002): infra/postgres/init.sql now reads these two
+        # vars via psql's `\getenv` (and refuses to run without them) --
+        # see docs/DECISIONS.md W3A-002. Matches the literal passwords
+        # already hardcoded into this job's own DATABASE_URL/
+        # DATABASE_OWNER_URL above, so CI's behavior is unchanged.
+        env:
+          POSTGRES_OWNER_PASSWORD: supportdesk_owner
+          POSTGRES_APP_PASSWORD: supportdesk_app
         run: psql "postgresql://postgres:postgres@localhost:5432/supportdesk" -f infra/postgres/init.sql
 
       - name: Install uv
