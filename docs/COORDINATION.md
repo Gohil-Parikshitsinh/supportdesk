@@ -1467,3 +1467,21 @@ product's core flow with the new tenant-scoped eval contract, the fixed
 DB-password/worker-image-config infrastructure, the corrected seed
 documents, and the new green visual design, with tenant isolation
 enforced throughout.**
+
+## Wave 3 wrap-up
+
+Both worktrees for merged branches removed (confirmed fully merged into
+`integration` via `git merge-base --is-ancestor` before removal):
+`wave3-backend-cleanup`, `wave3-green-ui`. Only the main `integration`
+checkout remains. Docker build cache/images pruned.
+
+Final state: `integration` contains Phases 0-7, the wave-2 UI, the
+eval-endpoint wire-up, the documents-volume fix, and both wave-3 tracks
+(backend cleanup + green UI), all independently reviewed and verified
+by this session (never on a subagent's own word). Both wave-3 tracks
+needed exactly one fix round each (both well within the 2-round limit):
+Track A for a `uv.lock`/`Makefile` robustness gap this session's own
+independent verification found; Track B for the Radix-Portal
+theme-scoping bug the fresh UI reviewer found. Not merged into `main` --
+per the master prompt's own standing instruction, that is the user's
+call to make.
