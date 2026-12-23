@@ -1426,3 +1426,44 @@ resolved merge commit to `wave3-green-ui` (`45fcf16`); PR #7 is now
 cleanly mergeable.
 
 **Merging PR #7 into `integration` with `--no-ff`.**
+
+## Final integration checks on `integration` tip (both wave-3 tracks merged)
+
+Full live burst against a genuinely fresh stack built from `integration`'s
+actual final tip (`b4b8002`, before this entry's own commit): `docker
+compose down -v` + fresh `up -d` (all 8 services healthy) + `make seed`
+(3 tenants, 12 documents) -- all 12 documents reached `status=ready`.
+
+- **Kapda's refund answer cites the corrected 7-day text**: asked "How
+  many days do I have to request a refund?" via the real widget-key chat
+  endpoint -- retrieval correctly cited "Refund Policy §4"/"§3.1", and a
+  direct `chunks` table query confirms the cited document's own indexed
+  text now genuinely says "within 7 days" (confirmed byte-for-byte, not
+  inferred). (The turn itself escalated rather than answering directly,
+  same as every FakeLLM turn this session -- confidence 0.40 is always
+  below every tenant's 0.60 threshold; this is the documented, honest
+  FakeLLM behavior, not a defect.)
+- **Full handoff lifecycle**: claim (200) -> reply (200) -> resolve
+  (200), all via real HTTP calls against the real escalated conversation
+  above.
+- **Cross-tenant isolation (handoffs)**: CareFirst's admin key got 404
+  trying to claim Kapda's handoff, and an empty list from its own `GET
+  /v1/handoffs`.
+- **Tenant-scoped eval isolation**: published a real two-tenant fixture
+  run; Kapda's own key saw `scope: "tenant"`, `total: 2`, both cases
+  tagged `kapda-co`; CareFirst's own key (no cases of its own in this
+  fixture run) correctly saw `scope: "tenant"`, `total: 0`, `cases: []`
+  -- empty, not another tenant's data.
+- **Signed webhook delivery**: the escalation's webhook fired and
+  delivered (200 OK) to the mock tenant API, confirmed in the worker's
+  own Celery success log.
+- Frontend, independently re-run on this exact tip: `tsc` clean, Vitest
+  **42/42**, Playwright+axe **33/33** (zero serious/critical
+  violations), widget **5.0KB gzipped** (60KB budget).
+
+**`integration` now contains all of wave 2 plus both wave-3 tracks
+(backend cleanup + green UI), confirmed working end-to-end for the
+product's core flow with the new tenant-scoped eval contract, the fixed
+DB-password/worker-image-config infrastructure, the corrected seed
+documents, and the new green visual design, with tenant isolation
+enforced throughout.**
