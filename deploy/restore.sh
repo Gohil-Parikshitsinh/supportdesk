@@ -13,7 +13,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
-COMPOSE_FILE="docker-compose.prod.yml"
+# W4D-001: overridable (same convention as ENV_FILE below) purely for
+# testing against a scratch/throwaway compose project -- never
+# overridden in a real deploy, where the default is always correct.
+COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 ENV_FILE="${ENV_FILE:-.env.prod}"
 
 if [ $# -lt 1 ]; then
@@ -67,6 +70,73 @@ dc exec -T postgres psql -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" -v ON_ERRO
 
 log "Restoring ${DUMP_BASENAME} into '${TARGET_DB}'..."
 dc exec -T postgres pg_restore -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" --no-owner "${CONTAINER_PATH}"
+
+# Codex finding #25 (PR #2): `pg_restore --no-owner` deliberately drops
+# the dump's own ALTER OWNER statements, which leaves every restored
+# object owned by whoever ran the restore -- here, POSTGRES_SUPERUSER
+# (the role psql/pg_restore connects as above), not the app's migration
+# role. Left alone, Alembic's own migrations (which run as
+# POSTGRES_OWNER_USER, see docs/ARCHITECTURE.md) then fail against a
+# restored database with "must be owner of table ..." the next time
+# they touch a restored object. `REASSIGN OWNED BY <superuser> TO
+# supportdesk_owner` looks like the obvious one-liner here but actually
+# fails outright: initdb's own pinned objects in this database (the
+# `plpgsql` *language* -- found by running this exact statement against
+# a real restored database and reading its error, "cannot reassign
+# ownership of objects owned by role postgres because they are
+# required by the database system") are also "owned by postgres" and
+# REASSIGN OWNED BY has no way to exclude them. Reassign only the
+# restored *data* objects instead -- tables/partitioned
+# tables/foreign tables, sequences, views, materialized views -- by
+# walking pg_class directly and skipping anything that belongs to an
+# extension (`pg_depend.deptype = 'e'`, which is what the
+# plpgsql/vector objects are, including the `vector` extension's own
+# data type/functions -- those stay superuser-owned, same as a normal
+# (non-restore) bootstrap via infra/postgres/init.sql, which also never
+# reassigns the extension itself). `ALTER TABLE/SEQUENCE/VIEW/
+# MATERIALIZED VIEW ... OWNER TO` also automatically reassigns that
+# object's own indexes/toast tables along with it (confirmed by
+# checking a table's index owner before/after) -- no separate `ALTER
+# INDEX ... OWNER TO` is needed, and isn't valid syntax besides.
+# Idempotent: re-running is a no-op once ownership already matches.
+# (Plain bash interpolation of the two role names below, not psql's own
+# `-v`/`:'var'` substitution -- confirmed by actually trying `-v
+# restoring_role=... -c "... :'restoring_role' ..."` against a real
+# `psql` first and hitting "syntax error at or near \":\"": psql only
+# expands `:'var'` when reading a script file/stdin, never inside a
+# single `-c` argument. Both values come from this deploy's own
+# trusted ${ENV_FILE}/script default, the same as every other role name
+# already interpolated directly elsewhere in this script.)
+OWNER_ROLE="${POSTGRES_OWNER_USER:-supportdesk_owner}"
+log "Reassigning restored objects to '${OWNER_ROLE}'..."
+dc exec -T postgres psql -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" -v ON_ERROR_STOP=1 -c "
+DO \$outer\$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN
+        SELECT c.oid, n.nspname, c.relname, c.relkind
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE pg_get_userbyid(c.relowner) = '${POSTGRES_SUPERUSER}'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.objid = c.oid AND d.deptype = 'e'
+          )
+    LOOP
+        IF r.relkind IN ('r', 'p', 'f') THEN
+            EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', r.nspname, r.relname, '${OWNER_ROLE}');
+        ELSIF r.relkind = 'S' THEN
+            EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', r.nspname, r.relname, '${OWNER_ROLE}');
+        ELSIF r.relkind = 'v' THEN
+            EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', r.nspname, r.relname, '${OWNER_ROLE}');
+        ELSIF r.relkind = 'm' THEN
+            EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', r.nspname, r.relname, '${OWNER_ROLE}');
+        END IF;
+    END LOOP;
+END
+\$outer\$;
+"
 
 dc exec -T postgres rm -f "${CONTAINER_PATH}"
 log "Restore of '${TARGET_DB}' from ${DUMP_BASENAME} complete."
