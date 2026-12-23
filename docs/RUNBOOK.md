@@ -138,3 +138,52 @@ on a public demo.
 tenant data, by design -- see the script's header) -- this is
 intentional on anything but a dedicated demo deployment. Check its
 cron/timer log the same way as backups above.
+
+## Rotating `POSTGRES_OWNER_PASSWORD`/`POSTGRES_APP_PASSWORD`
+
+**Important**: `infra/postgres/init.sql` (where these two passwords
+are actually set via `ALTER ROLE`) only ever runs via Postgres's own
+`docker-entrypoint-initdb.d` mechanism, which Postgres itself only
+invokes against a brand-new, empty `postgres_data` volume -- editing
+these two values in `.env.prod` and just restarting the `postgres`
+container does **nothing** on an existing volume (confirmed directly:
+see `docs/DECISIONS.md` W4D-003).
+
+To actually rotate either password on a running deploy:
+1. Edit `.env.prod` with the new value(s).
+2. Run `deploy/deploy.sh <current-tag>` (the same tag you're already
+   on is fine -- this isn't a version upgrade). `deploy.sh` now runs an
+   explicit `ALTER ROLE ... WITH PASSWORD` step against the running
+   `postgres` service on *every* deploy, before `migrate`/`api`/`worker`
+   ever connect with it -- see `docs/DECISIONS.md` W4D-003.
+3. Confirm: `docker compose -f docker-compose.prod.yml --env-file
+   .env.prod exec postgres psql -U supportdesk_owner -d supportdesk -c
+   'select 1;'` using the new password should succeed; the old password
+   should now fail.
+
+Never hand-edit `.env.prod`'s passwords without then running
+`deploy.sh` -- the role's actual password and the value Postgres will
+authenticate against only ever change together, through that one path.
+
+## First deploy logged "skipping the pre-deploy backup"
+
+Expected, not an error: `deploy.sh` only takes a pre-deploy backup when
+a `postgres` container or its data volume already exists for this
+compose project -- on a genuinely first deploy there's nothing yet for
+`backup.sh` to dump (it would otherwise fail trying to `exec` into a
+`postgres` container that was never created -- see `docs/DECISIONS.md`
+W4D-003). Every deploy after the first one takes a backup as before.
+
+## `/data/documents` permission denied after upgrading to a non-root image
+
+Only relevant if you're running an image built before the API/worker
+Dockerfiles pre-created `/data/documents` as the non-root `appuser` (or
+any other image generation that left that volume `root:root`-owned).
+Current images fix this themselves on every container start --
+`docker-entrypoint.sh` starts as root just long enough to `chown` the
+mount if its ownership doesn't already match uid 10001, then drops
+privileges before `uvicorn`/`celery` ever runs -- see
+`docs/DECISIONS.md` W4D-002. Nothing to do here other than redeploying;
+if it's still failing, check `docker compose -f docker-compose.prod.yml
+--env-file .env.prod logs api worker` for the entrypoint's own log line
+naming the actual uid it found.

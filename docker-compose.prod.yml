@@ -81,7 +81,19 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-supportdesk_app}:${POSTGRES_APP_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
       DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
     # Bypasses docker-entrypoint.sh's MIGRATE_ON_START gate entirely --
-    # this job's only purpose is to run the migration and exit 0/1.
+    # this job's only purpose is to run the migration and exit 0/1. This
+    # also means it never goes through docker-entrypoint.sh at all (not
+    # even the W4D-002 ownership-fixup/privilege-drop wrapper at its
+    # top), and the `api` image no longer declares a static `USER 10001`
+    # for that wrapper to drop *from* (see Dockerfile) -- so this job
+    # needs its own explicit non-root `user:` here, or it would run
+    # `alembic upgrade head` as root (Codex finding on this PR's own
+    # W4D-002 commit: confirmed by reading how `entrypoint:` overrides
+    # replace the image's ENTRYPOINT but not a `user:` override, which
+    # nothing here was setting). `migrate` never mounts `documents_data`,
+    # so it never needed the ownership-fixup logic anyway -- just the
+    # same non-root uid/gid the api/worker entrypoints drop to.
+    user: "10001:10001"
     entrypoint: ["alembic"]
     command: ["upgrade", "head"]
     restart: "no"
