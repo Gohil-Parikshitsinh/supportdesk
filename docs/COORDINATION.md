@@ -1130,3 +1130,19 @@ eval wire-up plus the documents-volume fix, and is confirmed working
 end-to-end for the product's own core flow**: upload -> ingest ->
 real-time escalation -> human handoff -> resolution, with tenant
 isolation enforced throughout.
+
+## Wave 2 wrap-up
+
+All worktrees for merged branches removed (confirmed every branch fully
+merged into `integration` via `git merge-base --is-ancestor` before
+removal): `phase-4-agent-core`, `phase-5-guardrails-handoff`,
+`phase-6-evaluation`, `phase-7-deploy`, `phase-ui-product`,
+`post-merge-eval-wireup`, `fix-nonroot-documents-volume`. Only the main
+`integration` checkout remains. Docker build cache/images pruned.
+
+Final state: `integration` contains Phases 0-7 and the UI product track,
+all independently reviewed and verified by this session (never on a
+subagent's own word), plus two post-merge fixes this session found and
+had fixed (the eval-endpoint mock wire-up; the non-root documents-volume
+regression). Not merged into `main` -- per the master prompt's own
+standing instruction, that is the user's call to make.
