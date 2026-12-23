@@ -3364,3 +3364,173 @@ real ... in .env.prod` / explicit production overrides). (3) a
 collision-avoidance rename is simpler and more robust than trying to
 reject/rewrite an imported tool's name elsewhere, and only ever changes
 anything on the rare call where a real collision actually exists.
+## W4D-001: `COMPOSE_FILE` made overridable in `deploy.sh`/`backup.sh`/`restore.sh`
+
+**Context**: Wave 4 Track D (infra fixes). All three scripts hardcoded
+`COMPOSE_FILE="docker-compose.prod.yml"` with no way to point them at a
+different compose file, which made it impossible to exercise
+`deploy.sh`'s real control flow (first-deploy backup-skip, password
+sync, rollback) against a scratch/throwaway stack without touching the
+actual dev stack other sessions on the same host were also using.
+
+**Decision**: changed all three to `COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"`
+(the same already-established convention `ENV_FILE`/`STATE_FILE` use in
+`deploy.sh`). Default behavior on a real deploy is completely
+unchanged -- this only adds an escape hatch for tests.
+
+**Reason**: needed to actually run `deploy.sh` end-to-end against a
+scratch project (`docker compose -p w4d-scratch-first -f
+<scratch-compose-file> ...`) to produce real before/after evidence for
+W4D-003/W4D-004 below, rather than just reading the script and
+reasoning about it.
+
+## W4D-002: `/data/documents` ownership migration via a root-starting entrypoint
+
+**Context**: Codex finding #24 (PR #6). An existing `documents_data`
+volume from an image generation that didn't yet pre-create
+`/data/documents` as `appuser` (or any other root-owned state) breaks
+startup on a newer, non-root image: "permission denied" writing to
+`/data/documents`, confirmed by actually running a non-root container
+(`--user 10001:10001`) against a volume manually set to `root:root` and
+getting exactly that error.
+
+**Decision**: both the `api` and `worker` Dockerfile stages no longer
+set `USER 10001` before `ENTRYPOINT`; the container now starts as root
+so `docker-entrypoint.sh`/`worker/docker-entrypoint.sh` (both
+`source`ing the shared `infra/docker/entrypoint-common.sh`) can check
+`/data/documents`'s ownership, `chown -R` it to uid/gid 10001 only if
+it doesn't already match, then `exec setpriv --reuid=10001
+--regid=10001 --init-groups "$0" "$@"` to re-exec the same entrypoint
+script as the non-root app user before the real `uvicorn`/`celery`
+process ever runs. `setpriv` is already present in the
+`python:3.12-slim` base image (util-linux) -- no new package needed.
+Idempotent and safe on every start: confirmed by running the api/worker
+entrypoints twice in a row against the same previously-root-owned
+volume and seeing the chown/log line appear only on the first run, with
+`id` inside the container showing `uid=10001(appuser)` both times and
+a test file write succeeding both times.
+
+Also found and fixed along the way: `HEALTHCHECK`/`docker exec` run as
+the image's *configured* `USER` (now unset/root, since nothing in the
+image declares `USER 10001` any more), not as PID 1's actual current
+uid after the entrypoint's own privilege drop -- confirmed directly
+(`docker exec <container> id` returned `uid=0(root)` against a
+container whose real `uvicorn`/`celery` process was already running as
+10001). Both `HEALTHCHECK` lines now explicitly run their probe command
+through `setpriv --reuid=10001 --regid=10001 --init-groups` too, so the
+periodic health-check process itself is non-root as well, not just the
+long-running server process.
+
+**Reason**: this is the standard "start as root for one narrow fixup,
+then drop privileges before the real process" pattern (the same
+technique official `postgres`/`mysql` images use) -- it's the only way
+to fix an *existing* volume's ownership from inside the container
+itself, since a non-root process can never `chown` a directory it
+doesn't already own. docs/DECISIONS.md P7-003 ("every production image
+runs as non-root") still holds for the actual long-running
+`uvicorn`/`celery` process; only this brief, root-only, usually-a-no-op
+fixup step ever runs as root, and it never touches request-handling
+code.
+
+## W4D-003: `deploy.sh` no longer runs `backup.sh` before Postgres exists; role passwords synced on every deploy
+
+**Context**: Codex finding #23 (PR #2) and finding #26 (PR #8).
+Reproduced both against a real, throwaway Postgres container before
+changing anything:
+- **#23**: on a genuinely first deploy (nothing pulled/created yet),
+  the old unconditional pre-deploy backup step ran `backup.sh`, which
+  `docker compose exec`s into a running `postgres` container that
+  doesn't exist yet -- `service "postgres" is not running` -- aborting
+  the very first deploy with "Backup failed -- aborting deploy before
+  touching anything."
+- **#26**: `infra/postgres/init.sql`'s `ALTER ROLE ... WITH PASSWORD`
+  statements only ever run via Postgres's own
+  `docker-entrypoint-initdb.d` mechanism, which Postgres itself only
+  invokes against a brand-new, empty data directory. Restarting a real
+  Postgres container with a *rotated*
+  `POSTGRES_OWNER_PASSWORD`/`POSTGRES_APP_PASSWORD` against its
+  *existing* volume left the role's real password completely
+  unchanged -- the new password failed to authenticate, the old one
+  still worked.
+
+**Decision**: added `postgres_data_exists()` (true if a `postgres`
+container has ever been created for this compose project -- `ps -aq`,
+stopped or running -- or its named volume already exists, scoped to
+this project's own name via `com.docker.compose.project`, not just the
+volume *key*, since an unrelated project can have a same-keyed volume)
+and skip the backup step entirely when it's false. Added
+`sync_role_passwords()`, which runs `ALTER ROLE ... WITH PASSWORD`
+against both roles, unconditionally, on *every* deploy (first or
+upgrade), reading the current `.env.prod` values that `deploy.sh` now
+`source`s into its own shell -- not just passed through via `--env-file`
+to `docker compose`. `deploy_tag()` now explicitly starts (`up -d
+--wait`) `postgres` first, runs the password sync, and only then runs
+the one-shot `migrate` job (which authenticates using those same, now
+guaranteed-current, passwords).
+
+**Verified end-to-end** with a real `deploy.sh` run (patched) against a
+scratch compose project (`docker-compose.prod.yml`'s real `postgres`
+service + stub `migrate`/`api`/`worker`/`web`/`widget`/`caddy`
+services, via `COMPOSE_FILE`/`ENV_FILE` overrides, see W4D-001): first
+invocation (nothing exists) logged "No existing postgres container or
+data volume found ... skipping the pre-deploy backup" and proceeded;
+re-running it against the now-existing volume, with the two passwords
+rotated in the env file, logged "Taking a pre-deploy backup..." (a real
+dump file appeared on disk) and "Syncing supportdesk_owner/
+supportdesk_app role passwords..." -- a direct `psql` connection
+afterward authenticated with the *new* password and failed with the
+*old* one.
+
+**Reason**: the smallest change that fixes both: a first deploy no
+longer needs `--skip-backup` to get past a backup step that was always
+going to fail anyway, and a password rotation in `.env.prod` now
+actually takes effect on a real redeploy, which is the only time an
+operator would ever change it.
+
+## W4D-004: `restore.sh` reassigns restored objects to `supportdesk_owner`
+
+**Context**: Codex finding #25 (PR #2). `pg_restore --no-owner`
+deliberately drops the dump's own `ALTER OWNER` statements, leaving
+every restored object owned by whoever ran the restore --
+`POSTGRES_SUPERUSER` here, not the app's migration role. Confirmed by
+actually restoring a real dump into a scratch database and checking
+`pg_tables`/`pg_class`: the restored table, its primary-key index, an
+explicit sequence and a view were all owned by `postgres`, not
+`supportdesk_owner`.
+
+**Decision**: tried the obvious one-liner, `REASSIGN OWNED BY
+<superuser> TO supportdesk_owner`, first -- it fails outright against a
+real restored database: `ERROR: cannot reassign ownership of objects
+owned by role postgres because they are required by the database
+system`, because the `plpgsql` language (an initdb-pinned object) is
+also "owned by postgres" in that database and `REASSIGN OWNED BY` has
+no way to exclude it. Instead, added a step after `pg_restore` that
+walks `pg_class` directly and reassigns only the restored *data*
+objects -- tables/partitioned tables/foreign tables (`ALTER TABLE ...
+OWNER TO`), sequences (`ALTER SEQUENCE`), views (`ALTER VIEW`),
+materialized views (`ALTER MATERIALIZED VIEW`) -- explicitly skipping
+anything that belongs to an extension (`pg_depend.deptype = 'e'`),
+which is exactly what trips up the blanket `REASSIGN OWNED BY` and also
+correctly leaves the `vector` extension's own objects superuser-owned,
+matching the normal (non-restore) bootstrap in `infra/postgres/
+init.sql`, which never reassigns the extension either.
+
+**Verified**: before the fix, all four restored object kinds (table,
+index, sequence, view) showed `postgres` as owner; after adding the
+reassignment step, all four showed `supportdesk_owner` (a table's index
+is reassigned automatically by `ALTER TABLE ... OWNER TO` -- confirmed
+directly, there's no separate `ALTER INDEX ... OWNER TO`), the `vector`/
+`plpgsql` extensions were untouched, and re-running the same step
+immediately afterward succeeded again with no error (idempotent). Also
+found and fixed along the way: psql's `-v name=value` / `:'name'`
+variable substitution does **not** apply inside a single `-c` command
+string (only `-f` scripts/stdin) -- confirmed by trying it directly and
+hitting `ERROR: syntax error at or near ":"` -- so the two role names
+are interpolated directly from shell variables instead, consistent
+with how every other role name in this script is already substituted.
+
+**Reason**: the targeted, `pg_depend`-aware reassignment is the only
+version of this fix that actually runs successfully against a real
+restored database; the blanket `REASSIGN OWNED BY` reads simpler but is
+provably wrong (it errors out every time, due to the pinned `plpgsql`
+object every database already has).
