@@ -3705,3 +3705,37 @@ specific rationale Codex (and this track's own two earlier entries)
 gave for *why* it matters doesn't hold up under direct testing, and
 that's worth recording accurately rather than repeating an unverified
 claim as fact.
+
+## W4D-008: PR #11 Codex finding, round 4 -- dispatch aggregates to `ALTER AGGREGATE` in restore.sh
+
+**Context**: Codex's fourth review round found that the `pg_proc`
+reassignment loop (W4D-006) sends every non-procedure row to `ALTER
+FUNCTION`, but an aggregate (`CREATE AGGREGATE`, `prokind = 'a'`) has
+its own documented `ALTER AGGREGATE` command. This project has no
+aggregates today, but the dispatch logic itself was still wrong for
+one it might ever have.
+
+**Decision**: added an explicit `prokind = 'a'` branch using `ALTER
+AGGREGATE %I.%I(%s) OWNER TO %I`, alongside the existing `'p'`
+(procedure) and function/default branches.
+
+**Tested the specific claim directly** (same as W4D-007): created a
+real aggregate (`CREATE AGGREGATE agg_concat(text) (...)`) owned by
+`supportdesk_owner`, restored a dump of it with ownership reset to
+`postgres`, and ran `ALTER FUNCTION agg_concat(text) OWNER TO
+supportdesk_owner` against it directly -- it succeeded, not the "DO
+block fails" error Codex described. This project's actual Postgres
+image (`mirror.gcr.io/pgvector/pgvector:pg16`, PostgreSQL 16.16)
+apparently accepts `ALTER FUNCTION` on an aggregate without complaint.
+Added the `ALTER AGGREGATE` branch anyway -- it's the documented,
+correct command for this object kind regardless of whether this one
+Postgres build happens to also accept the other spelling, costs
+nothing, and is verified working (`ALTER AGGREGATE agg_concat(text)
+OWNER TO supportdesk_owner` succeeded and the catalog reflects the new
+owner).
+
+**Reason**: matching PostgreSQL's own documented command for each
+object kind is the more future-proof choice even where today's exact
+image happens to tolerate the "wrong" one -- but, as with W4D-007,
+worth recording that the specific failure mode claimed wasn't
+reproducible here, rather than asserting it without having checked.
