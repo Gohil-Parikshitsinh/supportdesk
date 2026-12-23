@@ -5,6 +5,14 @@ services:
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-supportdesk}
+      # Wave 3 (W3A-002): infra/postgres/init.sql now actually reads these
+      # to set supportdesk_owner/supportdesk_app's real Postgres role
+      # passwords (it used to hardcode them regardless of these vars --
+      # see docs/DECISIONS.md's "Open risk" entry and W3A-002). Dev-only
+      # defaults here match .env.example and the app's own DATABASE_URL/
+      # DATABASE_OWNER_URL defaults below.
+      POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-supportdesk_app}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro

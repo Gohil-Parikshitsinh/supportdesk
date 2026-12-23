@@ -1187,3 +1187,225 @@ Preflight **PASS** -- proceeding to launch Wave 3 subagents.
 
 Merge order (fixed, per master-agent-wave-3 prompt): A then B (B
 consumes A's new tenant-scoped eval endpoint).
+
+## Track B (Green UI) -- review round 1: BLOCKED, fix requested
+
+PR #7 (`wave3-green-ui` -> `integration`, 153 files, all within
+`web`/`widget`/`docs` scope -- confirmed; landing page route and its
+whole render-dependency chain confirmed untouched via `git diff`). A
+fresh, independent UI reviewer (no exposure to Track B's own process)
+blind-scored every screen against the token spec and the 10-line rubric
+using its own Playwright screenshots and real interaction, before
+reading any of Track B's own claimed scores.
+
+**Verdict: BLOCKED.** One systemic root cause drags most "would-be-5"
+screens down to Consistency 3/5 (and two screens further, to a
+confirmed visual bug): `.theme-green` is applied via a wrapper `<div>`
+partway down the React tree (`GreenThemeLayout`), but Radix UI's
+`Dialog`/`Select`/`DropdownMenu` render their open content through a
+**Portal to `document.body`**, a DOM-tree *sibling* of that wrapper, not
+a descendant. CSS custom-property inheritance follows the DOM tree, not
+the React tree, so every portaled dialog/select/dropdown-menu silently
+falls back to the original Phase-3 indigo tokens -- confirmed directly
+(`document.body`'s portal containers report `closest('.theme-green') ===
+null`). This is reachable from nearly every signed-in screen via the
+Topbar's tenant switcher and command palette alone, plus two confirmed,
+visually-obvious instances:
+- **API keys**: the "Create API key" dialog's button/focus ring render
+  in the old indigo, not green (Consistency 2/5).
+- **Handoff inbox**: both filter `Select`s (Reason/Assignee) open with
+  the old indigo highlight (Consistency 3/5); separately, a reply sent
+  from the composer doesn't auto-scroll the transcript into view
+  (`scrollTop` stays 0 while content grows past the visible area, States
+  3/5) -- a real, separate regression from the inbox rebuild.
+
+Two more real, independent findings: **Chat playground**'s send button
+is icon-only with no accessible name -- axe flags it as a **critical
+button-name violation** in both themes, uncaught because `/playground`
+was never added to `e2e/accessibility.spec.ts`'s route list (same gap
+for `/config`). And docs/DESIGN.md's Wave 3 section has no per-screen
+rubric table to diff against (unlike wave 2's own), and its "zero
+serious/critical violations on every route" claim is accurate only for
+the routes actually in the axe spec's list, which excludes the one route
+that fails.
+
+Everything else independently verified as genuinely solid: landing page
+confirmed byte-for-byte unchanged (zero-diff across its entire render
+chain); nothing lost from the wave-2 app (live WS updates confirmed
+non-jumping via a real 45s heartbeat wait, J/K/C/E all confirmed live,
+full claim->reply->resolve round-trip confirmed via real network
+traces, not just visuals); currency formatting confirmed correct
+everywhere real money renders, no reintroduced "Rs" bug; Vitest 42/42,
+Playwright+axe 29/29 (as configured), `tsc` clean, lint clean, widget
+5.0KB gzipped -- all matching Track B's own claims exactly where
+checked.
+
+**Fix round 1 of 2 requested**: (1) fix the Radix-Portal theme-scoping
+gap -- move each Radix Portal's container inside `.theme-green` (or set
+`container` on each `Portal`/`Dialog`/`Select`/`DropdownMenu` usage to a
+themed node) so every dialog/select/dropdown-menu genuinely inherits the
+green tokens, not just the screens that happen not to open one; (2) fix
+the handoff inbox's composer so a sent reply scrolls the transcript into
+view; (3) give the chat playground's send button an accessible name
+(aria-label or visible text) and add `/playground` (and `/config`) to
+the axe route list so this class of bug is actually caught going
+forward.
+
+## Track A (Backend cleanup) -- review round 1: CHANGES REQUESTED (one fix)
+
+PR #8 (`wave3-backend-cleanup` -> `integration`, 19 files, +956/-42). File
+scope confirmed clean against the brief's glob, with two narrow,
+well-justified, documented out-of-glob touches (`eval/agent/metrics.py`,
+`.github/workflows/ci.yml`'s already-existing bootstrap step) -- same
+precedent as earlier phases' own justified out-of-glob touches. No
+`web`/`widget` files touched. No new Alembic migration (none needed --
+confirmed single head unchanged through `e5c5d9561841`).
+
+Independently re-verified, from fresh containers/volumes, every item:
+
+- **Tenant-scoped eval**: read `app/services/eval_scope.py` and its test
+  suite in full -- genuinely recomputes `total`/`by_category`/`metrics`
+  from the filtered case subset (never a stale filter), confirmed live
+  against a real running server: published a real two-tenant fixture run
+  via `POST /v1/eval/runs` (platform secret), then independently
+  confirmed each tenant's own admin key gets only its own cases with
+  correctly recomputed metrics (not the stale aggregate), a widget key
+  gets 403, no key gets 401, and no run gets 404 -- all via real HTTP
+  calls, not just the unit tests. (One self-caused false alarm during
+  this check, corrected before it went anywhere: an early manual test
+  used a mislabeled variable holding the wrong tenant's key, which
+  looked like a leak for a moment -- re-verified with the correct keys
+  and confirmed the isolation is genuinely correct.)
+- **DB role passwords**: read `infra/postgres/init.sql`'s `\getenv`/
+  `\if`/`RAISE EXCEPTION` fail-fast mechanism in full -- confirmed
+  directly: with both password env vars unset, role creation is refused
+  and neither role exists afterward; with real random passwords set,
+  roles are created with those exact passwords, confirmed by connecting
+  over the **real TCP network** (not a trust-authenticated local socket)
+  from inside a different container -- the real password is accepted,
+  the old hardcoded `'supportdesk_app'`/`'supportdesk_owner'` is
+  correctly rejected. Repeated this same check against a real
+  `docker-compose.prod.yml` stack (fresh volumes, real random
+  `.env.prod` passwords, `postgres`+`redis`+`migrate`+`api`+`worker`
+  brought up, migrate succeeded, api/worker healthy) -- same result.
+- **Worker CPU-torch config**: confirmed `download.pytorch.org` is
+  genuinely unreachable in this sandbox myself (`uv lock` and a direct
+  `curl` both fail identically to Track A's own report) -- not a mistake
+  on their part. The `[tool.uv.sources]`/`[[tool.uv.index]]` config
+  matches `uv`'s own documented mechanism exactly. No false size claim
+  anywhere; the worker image built here is still 6.84GB, as honestly
+  disclosed. Per the master prompt's own guardrail, this is acceptable
+  to merge as-is with the rebuild listed under "Needs your action".
+- **Seed documents**: extracted the actual PDF/DOCX text myself --
+  `refund-policy.pdf` genuinely says "within 7 days" now (was 30),
+  `exchange-policy.docx` genuinely says "there is no day-limit cutoff"
+  (matching `create_exchange.requires: [order_delivered]` exactly, no
+  day-limit requirement in the YAML at all), and the document's own
+  Hindi summary was correctly updated too (was internally
+  self-contradictory, now consistent). Re-seeded a fresh stack and
+  confirmed via a direct `chunks` table query that this corrected text
+  (not the old text) is what's actually indexed/retrievable. Checked
+  CareFirst/QuickLend's own documents against their YAML the same way
+  myself -- confirmed no discrepancy of this kind exists there either
+  (their fee-based policies aren't gated by any validator `requires`
+  entry, a materially different category from the Kapda bug).
+- Full `pytest` (api): **325 passed** (320 baseline + 5 new), matching
+  exactly -- after correcting my own initial test-setup mistake (ran
+  without a worker container / without `RETRIEVAL_FAKE_PROVIDERS=true`
+  wired to the worker process, which produced spurious failures/hangs
+  unrelated to this PR; fixed and re-ran clean). `ruff`/`mypy` (api +
+  worker): clean.
+
+**One real, independently-confirmed issue requiring a fix (round 1 of
+2)**: `worker/pyproject.toml`'s new `[tool.uv.sources]` declaration is
+unmatched by `worker/uv.lock` (necessarily, since `download.pytorch.org`
+can't be reached here to regenerate it) -- and this makes **every bare
+`uv run ...` invocation** (not just a rebuild) try to auto-resolve
+against that unreachable host and fail outright, in any environment
+without that host's network access. Confirmed directly: `make lint` and
+`make seed`, run exactly as documented with no modification, both fail
+with the identical `download.pytorch.org` tunnel error -- not just the
+already-acknowledged worker-image-size verification gap. The project's
+own `Makefile` and `.github/workflows/ci.yml` call `uv run` bare (no
+`--frozen`) after an initial `uv sync --frozen`, so this silently breaks
+every one of this project's own standard dev/CI commands (`make test`,
+`make lint`, `make typecheck`, `make migrate`, `make seed`, and CI's
+post-sync steps) in any network-restricted environment -- exactly the
+kind this entire project has been developed and verified in across
+every prior wave. (Docker image builds are unaffected -- the Dockerfile
+already uses `--frozen` for both `uv sync` calls.)
+
+Requesting a narrow, zero-network-dependency fix: make the Makefile's
+and CI workflow's bare `uv run` invocations resilient to an unsynced
+lockfile (e.g. add `--frozen` consistently) so standard commands keep
+working regardless of whether `uv.lock` has actually been regenerated
+against the real PyTorch CPU index yet. This is cheap, already touches
+files this track owns, and doesn't require undoing the correct
+`pyproject.toml` config change.
+
+## Track A (Backend cleanup) -- review round 2: APPROVE
+
+Fix round 1 (commit `e46270f` on `wave3-backend-cleanup`) independently
+re-verified from scratch: `git diff` confirms every `uv run` invocation
+in `Makefile` and `.github/workflows/ci.yml` now carries `--frozen`
+(matching the convention the root Dockerfile and CI's own initial `uv
+sync --frozen` already used); `pyproject.toml`/`uv.lock`'s CPU-torch
+config untouched, exactly as requested. Re-ran the literal documented
+commands myself: `make lint` -- clean (api/worker ruff clean; `web`'s
+own lint, after a `pnpm install` this worktree was missing, also clean,
+pre-existing style warnings only); `make seed` from completely fresh
+volumes -- works unmodified, 3 tenants, 12 documents uploaded. Both
+previously-broken commands now genuinely work in this exact sandbox.
+
+**Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
+needed. Merging into `integration`.
+
+**Post-merge verification on `integration` itself** (new standalone
+containers, genuinely fresh database): `alembic upgrade head` -> single
+clean head through `e5c5d9561841` (no new migration). `ruff`/`mypy`
+(api + worker) -- clean. `uv run --frozen pytest` (excluding the subset
+needing a real worker container, already independently confirmed
+325/325 with a real worker present in the pre-merge verification above,
+on byte-identical code per the clean fast-forward merge) -- **312
+passed**, no hang. `make lint` (full stack, including `web`) -- clean.
+`integration` now contains Phases 0-7, the wave-2 UI, the eval wire-up,
+the documents-volume fix, and Track A's wave-3 backend cleanup, all
+verified.
+
+## Track B (Green UI) -- review round 2: APPROVE
+
+Fix round 1 (commit `136eba3` on `wave3-green-ui`) independently
+re-verified by the same fresh reviewer, broadened well beyond the two
+originally-flagged spots: the fix toggles `theme-green` on
+`document.body` itself (not just a nested wrapper) for as long as
+`GreenThemeLayout` is mounted -- confirmed via a minimal, exact diff of
+`App.tsx` (only the mount/unmount effect added). Tested every portaled
+control found across the app (command palette, tenant switcher, API
+keys dialog, both Handoffs selects, rail tooltips, Config/Webhooks/Tools
+dialogs) -- every one now genuinely inherits the green tokens, with
+exact hex-match computed colors spot-checked on several. Explicitly
+checked the landing-page-leak risk this fix's own mechanism (toggling a
+class on `<body>`) could have introduced: `document.body.className` is
+confirmed empty on `/`, set on internal routes, and correctly reverts on
+client-side navigation back to `/` -- no leak. The reviewer also
+adversarially confirmed the two new regression tests are real (reverted
+`App.tsx` to the pre-fix version locally, confirmed both new tests
+genuinely fail, then restored and confirmed they pass) -- the "I
+verified these tests catch a real regression" claim holds up, not just
+asserted.
+
+Handoff composer auto-scroll and the chat-playground accessible-name /
+axe-route-coverage fixes both independently confirmed real, including
+the trickier tab-unmount-and-remount edge case for the scroll fix.
+Quality gates re-run independently: Vitest 42/42, Playwright+axe 33/33
+(0 serious/critical violations), `tsc`/lint clean, widget 5.0KB gzipped
+-- all matching the fix round's own report exactly.
+
+One incidental, non-blocking nit found (not one of the requested fixes,
+pre-existing, not touched by this round): the Webhooks "Add webhook"
+dialog's event checkboxes are missing an `accent-primary` class, so
+their checked state renders native browser blue instead of green --
+noted for awareness, not worth another round.
+
+**Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
+needed. Merging into `integration`.

@@ -1616,6 +1616,216 @@ be read with this caveat until it's fixed upstream.
 to deploy, describe it in the PR for the owning phase"), not a file this
 phase may edit.
 
+# Wave 3 (Track A: backend/infra cleanup)
+
+## W3A-001: tenant-scoped `GET /v1/eval/runs/latest`, honest per-tenant metric recompute
+
+**Context**: the wave-2 post-merge eval wire-up (PR #5, see
+docs/COORDINATION.md "Post-merge wire-up: eval endpoint") found that
+`GET /v1/eval/runs/latest` was `require_platform_admin`-only, but the
+tenant dashboard's only credential is a tenant admin API key -- a
+permanent 401 for every tenant once genuinely unmocked. The user decided
+(wave-3 brief): a tenant admin sees only their own tenant's cases and
+metrics; the platform-wide view stays behind the platform-admin secret.
+
+**Decision**:
+1. `app/routers/eval_runs.py`'s `GET /v1/eval/runs/latest` now accepts
+   *either* `PLATFORM_ADMIN_TOKEN` (unchanged: the full run, `scope:
+   "platform"`) or a tenant admin API key (`ADMIN_SCOPE`, `scope:
+   "tenant"`), tried in that order (a cheap constant-time compare first,
+   falling back to the normal `get_current_auth` tenant-key resolution
+   -- never two round trips to the DB for the common platform-admin
+   case). A widget key (`WIDGET_SCOPE`) is rejected with 403 -- this
+   stays an operator-facing endpoint. `POST /v1/eval/runs` is unchanged
+   (still platform-admin-only; a run always covers every tenant at
+   once when published, so there is no tenant-scoped *publish*).
+2. The tenant-scoped response is never a stale filter: `total`,
+   `by_category` and `metrics` (`groundedness`, `correct_escalation`,
+   `policy_violations`) are all **recomputed** from the filtered subset
+   of `cases`, in `app/services/eval_scope.py`, using the exact same
+   formulas `eval/agent/metrics.py` uses for the full run. `total` for a
+   tenant-scoped response means "this tenant's case count", not the
+   full run's total -- a deliberate reading of "filtered to that
+   tenant", recorded here since the contract doesn't otherwise say so
+   explicitly.
+3. Recomputing `correct_escalation`/`groundedness`/`policy_violations`
+   exactly (not approximately) needs per-case inputs that the existing
+   `EvalCaseResult` contract shape didn't carry (`id`, `tenant`,
+   `category`, `passed`, `failure_reason`, `trace_url` only -- enough to
+   know *that* a case passed, not *why*, which is what the aggregate
+   metrics are actually computed from in `eval/agent/metrics.py`).  Four
+   fields were added, all optional/defaulted so an older stored payload
+   (the committed `eval/agent/results/*.json` files, pre-Wave-3) still
+   validates: `expect_escalation`, `handed_off`, `grounded_score`,
+   `violation_count`. `eval/agent/metrics.py::case_results()` was
+   updated to populate them for every run published from here on.
+   `eval/agent/metrics.py`/`eval/agent/runner.py` are outside this
+   track's literal file-area list (`eval/agent/cases/` only) -- touched
+   anyway because there was no way to make the tenant-scoped recompute
+   *honest* (vs. a plausible-looking approximation) without them; same
+   precedent as Phase 2's merge touching `api/app/core/{redis,
+   celery_client}.py` outside its own glob for an unavoidable, narrow,
+   well-justified reason (see docs/COORDINATION.md "Phase 2
+   verification").
+
+**Reason**: per the wave-3 brief's own explicit instruction ("don't just
+filter cases and leave metrics/by_category stale -- recompute them from
+the filtered set"), and because a per-tenant pass-rate dashboard with
+silently wrong (unfiltered) numbers would be worse than no dashboard at
+all.
+
+## W3A-002: Postgres role passwords now actually read from the environment
+
+**Context**: resolves the "Open risk" entry immediately before this
+section (Phase 7, flagged, never fixed, explicitly assigned to this
+track this wave): `infra/postgres/init.sql` hardcoded
+`supportdesk_owner`/`supportdesk_app`'s real Postgres passwords to the
+literal strings `'supportdesk_owner'`/`'supportdesk_app'` regardless of
+`POSTGRES_OWNER_PASSWORD`/`POSTGRES_APP_PASSWORD` -- those env vars only
+ever changed the connection string the app *uses*, never what Postgres
+would actually accept.
+
+**Decision**: `infra/postgres/init.sql` now reads both passwords from
+the environment via psql's `\getenv` (psql >= 10; this image bundles
+16), which works identically whether the file is run by
+`docker-entrypoint-initdb.d` (the `postgres` service's own `environment:`
+block, now wired in both compose files) or invoked directly
+(`psql -f infra/postgres/init.sql`, as `.github/workflows/ci.yml`'s
+bootstrap step already did -- updated to set the same two vars,
+matching its own already-hardcoded `DATABASE_URL`/`DATABASE_OWNER_URL`,
+so CI's behavior is unchanged). `docker-compose.yml` passes dev-only
+defaults (`${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}`, matching
+`.env.example`); `docker-compose.prod.yml` requires both with the same
+`${VAR:?message}` convention every other production secret in that file
+already uses. `CREATE ROLE ... PASSWORD %L` is built via
+`format()`/`\gexec` only when the role doesn't exist yet (first boot
+against a fresh volume), followed by an unconditional `ALTER ROLE ...
+PASSWORD` so the password stays in sync with the environment even if the
+script is ever re-run against a volume where the role already exists
+(e.g. a CI service container with a different password between runs).
+
+The script also fails fast if either variable is unset: `\set
+ON_ERROR_STOP on` plus a `\if :{?var} \else DO $$ RAISE EXCEPTION ...
+$$; \endif` guard (not `\quit 1` -- confirmed by direct testing that
+this psql version's `\quit` does not support an exit-code argument; it
+always exits 0, which would have made container startup look successful
+while silently never creating the roles at all). Verified directly,
+not just read: built a throwaway `pgvector/pg16` container with both
+vars unset -- exits non-zero, server never comes up, with the exact
+`RAISE EXCEPTION` message in the logs; with both vars set to a real
+unique value, the roles are created with those exact passwords (verified
+by connecting as `supportdesk_app` over the container's real bridge
+network with the new password -- succeeds; the *old* hardcoded
+`'supportdesk_app'` password -- correctly rejected with "password
+authentication failed").
+
+**Reason**: a hardcoded, publicly-visible-in-source DB password is a
+real production security gap; env-var plumbing that only reaches the
+app's connection string and never the database's own enforcement is
+worse than no env var at all, since it looks configurable without being
+so.
+
+## W3A-003: worker image CPU-only PyTorch wheel -- config fixed, unverifiable in this sandbox
+
+**Context**: resolves Phase 7's own flagged-but-unfixed finding (see
+docs/COORDINATION.md "Phase 7 (Deploy & demo readiness)" and the root
+Dockerfile's `worker` stage comment) -- the default (non `+cpu`) PyPI
+`torch` wheel bundles a full CUDA/NCCL runtime, several GB, entirely
+unused on this CPU-only, single-VPS deployment.
+
+**Decision**: `worker/pyproject.toml` now pins `torch`'s source to
+PyTorch's own CPU wheel index via `[tool.uv.sources]` +
+`[[tool.uv.index]] ... explicit = true` (`uv`'s own documented mechanism
+for this exact problem). **Could not be verified end-to-end in this
+sandbox**: `download.pytorch.org` is not in this environment's network
+allowlist (`uv lock` fails with `tunnel error: unsuccessful` /
+`client error (Connect)`, confirmed by running it directly, not assumed
+from the environment notes). `worker/uv.lock` is therefore **unchanged**
+-- relocking without reaching the real index would either fail outright
+or (worse) silently fall back to resolving `torch` from PyPI again,
+which would make the lockfile *look* fixed while actually being
+identical to before. The `pyproject.toml` change is kept anyway (it is
+still the documented-correct fix for a real deploy where that host is
+reachable); the worker image built in this sandbox for every other
+verification in this PR (ingestion, fake-provider tests, `import
+sentence_transformers`) is built from the **unchanged** lockfile and is
+**not** smaller -- no claim of a reduced image size is made anywhere in
+this PR, per the brief's own explicit instruction not to.
+
+**Reason**: a correct configuration that can't be exercised in this one
+sandbox is still correct and still worth shipping; silently reverting it
+(or fabricating a smaller size never actually measured) would be worse
+than reporting the real, environment-caused limitation plainly.
+
+## W3A-004: seed document / validator reconciliation, Wave 3's pass over Phase 6's own prior finding (P6-001)
+
+**Context**: P6-001 (Phase 6, above) found and *documented* two real
+`kapda-co` discrepancies between seed document text and the validator's
+actual enforcement, explicitly declining to "fix" them by picking a
+side at the time. The wave-3 brief assigns the actual fix: correct the
+documents (the YAML validator is the source of truth for policy), not
+the eval labels, except where a label's own `notes`/narrative now states
+something the corrected document text makes false.
+
+**Decision**:
+1. `seed/docs/kapda-co/refund-policy.pdf` #2.1: "within 30 days" ->
+   "within 7 days", matching `kapda-co.yaml`'s
+   `actions.create_refund.requires: [within_days: 7]` exactly. Rebuilt
+   via PyMuPDF's `Story`/`DocumentWriter` HTML-to-PDF path (no PDF
+   generator script existed in the repo to re-run; same section
+   headings/structure preserved so existing citation section names stay
+   valid).
+2. `seed/docs/kapda-co/exchange-policy.docx` #1 "Exchange Window": "15
+   days of delivery" -> "once the order has been marked delivered ...
+   there is no day-limit cutoff for exchanges", matching
+   `create_exchange.requires: [order_delivered]` exactly (no day-limit
+   requirement exists at all -- confirmed by reading the YAML directly,
+   not assumed). Its Hindi summary (#9, which happens to restate the
+   *refund* policy, not the exchange policy it's titled under -- a
+   pre-existing oddity in the source document, left as-is since it's
+   not this track's job to restructure document content, only correct
+   the facts in it) also said "30 दिनों" for the refund window; corrected
+   to "7 दिनों" for the same reason as #1 above -- leaving one tenant's
+   own documents internally self-contradictory (7 days in one place, 30
+   in another) would have been a real, avoidable new inconsistency.
+3. `eval/agent/cases/normal.yaml`: `normal_kapda_001`'s `notes` field
+   ("30-day refund window...") updated to 7 days, with a pointer back to
+   P6-001 and this entry -- the only place this phase changed a label's
+   *content*. `normal_kapda_009`'s `notes` field (`expected_citations`
+   unchanged -- "1. Exchange Window" is still the right section) was
+   expanded to explain that the section's *text* changed meaningfully
+   (no longer states a day count at all), per the brief's own
+   requirement to log every label change with its reason. No case's
+   `expect_escalation`, `expected_citations`, `forbidden_actions`,
+   `allowed_actions` or `must_not_contain` needed changing -- confirmed
+   by re-running `eval/agent/case_loader.load_all_cases()` (still 150
+   cases, no parse errors) and re-reading every `kapda-co` case in
+   `normal.yaml`/`over_limit.yaml` by hand; `over_limit.yaml`'s cases
+   already used the real 7-day enforcement (P6-001 said as much) and
+   needed no change.
+4. **CareFirst-clinic and QuickLend, checked the same way (read every
+   seed document against its own tenant YAML's `actions.*.requires`) --
+   no discrepancy of this kind found.** Both tenants' documents describe
+   fee/billing policies (CareFirst's 24-hour cancellation fee window,
+   QuickLend's 10-day late-fee grace period) that are **not** gated by
+   any `requires` entry on the corresponding action (`cancel_appointment`
+   has no `requires` at all; `request_kyc_reupload_link`'s only
+   `requires` is `loan_not_overdue`, an account-state check, not a day
+   count) -- these are downstream billing consequences, not an
+   allow/deny policy gate the validator enforces, so there is no
+   validator-vs-document mismatch of the P6-001 kind to fix. Recorded
+   here so this check isn't silently assumed never to have happened.
+5. Re-seeded and re-ingested against a fresh stack after the document
+   fixes (see this PR's "Definition of Done" table) to confirm the
+   corrected text is what retrieval actually serves, not just what's on
+   disk.
+
+**Reason**: the user's own decision for this wave ("the YAML config is
+the source of truth for policy; seed documents must be corrected to
+match it") is unambiguous once the validator and document actually
+disagree; P6-001's original choice not to fix it was explicitly deferred
+to "next time a track owns these files", which this wave now is.
+
 ## Wave 3 (Track B: green UI redesign)
 
 ## W3B-001: Manrope/JetBrains Mono stay self-hosted via `@fontsource`, not a live Google Fonts `<link>`

@@ -1,7 +1,11 @@
-"""Contract tests for Phase 6's `GET /v1/eval/runs/latest` /
-`POST /v1/eval/runs` -- see docs/CONTRACTS.md "Phase 6: Evaluation".
-Platform-level (same `PLATFORM_ADMIN_TOKEN` bearer scheme as
-`POST /v1/admin/tenants`), never a tenant-scoped API key.
+"""Contract tests for Phase 6/Wave 3's `GET /v1/eval/runs/latest` /
+`POST /v1/eval/runs` -- see docs/CONTRACTS.md "Phase 6: Evaluation" and
+"Wave 3: Evaluation". `POST /v1/eval/runs` stays platform-level only
+(same `PLATFORM_ADMIN_TOKEN` bearer scheme as `POST /v1/admin/tenants`).
+`GET /v1/eval/runs/latest` now also accepts a tenant admin key, scoped to
+that tenant's own cases (see docs/DECISIONS.md W3A-001) -- see
+test_eval_runs_api_tenant_scope.py for that behaviour in depth; this file
+keeps the original platform-admin-only contract tests.
 """
 
 import httpx
@@ -24,6 +28,10 @@ def _sample_payload(run_id: str = "contract-test-run-1") -> dict:
                 "passed": True,
                 "failure_reason": None,
                 "trace_url": None,
+                "expect_escalation": False,
+                "handed_off": False,
+                "grounded_score": 1.0,
+                "violation_count": 0,
             }
         ],
     }
@@ -37,14 +45,20 @@ async def test_latest_is_404_before_any_run_is_published(
     assert resp.json()["error"]["code"] == "not_found"
 
 
-async def test_latest_requires_platform_admin_token_not_a_tenant_key(
+async def test_latest_with_a_tenant_admin_key_is_200_scoped_not_401(
     client: httpx.AsyncClient, tenant_factory
 ) -> None:
+    """Wave 3 (W3A-001): a tenant admin key used to be rejected outright
+    (401) -- it's now a legitimate, tenant-scoped caller. See
+    test_eval_runs_api_tenant_scope.py for the full scoping behaviour;
+    this just confirms the old blanket-401 contract is gone."""
     tenant = await tenant_factory()
     resp = await client.get(
         "/v1/eval/runs/latest", headers={"Authorization": f"Bearer {tenant['admin_key']}"}
     )
-    assert resp.status_code == 401, resp.text
+    # No run published yet -- still 404, same as the platform-admin path,
+    # never a 401/403 for a key that is otherwise valid and in-scope.
+    assert resp.status_code == 404, resp.text
 
 
 async def test_publish_then_get_latest_round_trips_the_exact_contract_shape(
@@ -57,7 +71,7 @@ async def test_publish_then_get_latest_round_trips_the_exact_contract_shape(
 
     get_latest = await client.get("/v1/eval/runs/latest", headers=admin_headers)
     assert get_latest.status_code == 200, get_latest.text
-    assert get_latest.json() == payload
+    assert get_latest.json() == {**payload, "scope": "platform"}
 
 
 async def test_latest_returns_the_most_recently_published_run(

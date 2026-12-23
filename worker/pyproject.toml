@@ -26,6 +26,29 @@ dev = [
     "mypy>=1.13,<2.0",
 ]
 
+# Wave 3 (W3A-003): the default (non "+cpu") PyPI `torch` wheel bundles a
+# full CUDA/NCCL runtime (several GB of nvidia-*-cu12 packages), entirely
+# unused on this single-VPS, CPU-only deployment -- see docs/DECISIONS.md
+# P7-001 (flagged, not fixed, in Phase 7) and the `worker` stage of the
+# root Dockerfile's own comment on why the image can't just have the
+# CUDA files deleted post-install. `uv`'s documented mechanism for this
+# (https://docs.astral.sh/uv/guides/integration/pytorch/) is pinning the
+# `torch` *source* to PyTorch's own CPU wheel index via
+# `[tool.uv.sources]` + an explicit `[[tool.uv.index]]`, rather than
+# PyPI's default index, which only ever publishes the CUDA-bundled
+# build. `explicit = true` means this index is used only for packages
+# that opt in via `tool.uv.sources` (torch here), never as a general
+# extra index for every other dependency.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
