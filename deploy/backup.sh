@@ -13,12 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
-# W4D-001: overridable (same convention as ENV_FILE below) purely so
-# this script, and deploy.sh's own pre-deploy call into it, can be
-# exercised against a scratch/throwaway compose project in a test --
-# never overridden in a real deploy, where the default is always
-# correct.
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
+COMPOSE_FILE="docker-compose.prod.yml"
 ENV_FILE="${ENV_FILE:-.env.prod}"
 
 if [ ! -f "${ENV_FILE}" ]; then

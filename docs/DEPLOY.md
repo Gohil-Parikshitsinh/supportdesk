@@ -159,12 +159,9 @@ vi .env.prod                            # fill in every placeholder for real
 deploy/deploy.sh <release-tag>
 ```
 
-`deploy.sh` pulls that tag's images, takes a backup (skipped on this
-first deploy -- there's no existing database yet to back up, see
-`docs/DECISIONS.md` W4D-003), syncs the `supportdesk_owner`/
-`supportdesk_app` role passwords from `.env.prod`, runs migrations as a
-one-shot job, starts everything, and health-checks
-`https://$DOMAIN/ready` -- see `docs/RUNBOOK.md` if that check fails.
+`deploy.sh` pulls that tag's images, takes a backup, runs migrations as
+a one-shot job, starts everything, and health-checks `https://$DOMAIN/ready`
+-- see `docs/RUNBOOK.md` if that check fails.
 
 Optional profiles, added to every `docker compose ... up -d` /
 `deploy.sh` invocation as `--profile demo`/`--profile tracing` (either
@@ -215,11 +212,7 @@ deploy/restore.sh /opt/supportdesk/backups/supportdesk-<timestamp>.dump
 `pg_dump --format=custom`, written outside any Docker volume so
 `docker compose down -v` can never take backups out with it;
 `BACKUP_RETENTION_DAYS` (default 7) controls pruning. `restore.sh` is
-destructive (drops + recreates the target database) -- after
-`pg_restore --no-owner`, it also reassigns every restored table/
-sequence/view back to `supportdesk_owner` (`pg_restore --no-owner`
-otherwise leaves them owned by whichever role ran the restore -- see
-`docs/DECISIONS.md` W4D-004). Pass a second
+destructive (drops + recreates the target database) -- pass a second
 argument to restore into a scratch database name instead for a
 round-trip test.
 
@@ -240,13 +233,7 @@ multi-tenant one.
 
 - Every image runs as a non-root user; Caddy binds 80/443 via a granted
   Linux capability (`CAP_NET_BIND_SERVICE`), not by running as root --
-  see `docs/DECISIONS.md` P7-003. The `api`/`worker` images' own
-  container starts as root for one brief, idempotent step (fixing up an
-  existing `documents_data` volume's ownership if it doesn't already
-  match the non-root app user, needed when upgrading from an older
-  image generation -- see `docs/DECISIONS.md` W4D-002) and drop to the
-  non-root user themselves, via their `docker-entrypoint.sh`, before the
-  real `uvicorn`/`celery` process ever runs.
+  see `docs/DECISIONS.md` P7-003.
 - `api/app/middleware/` adds request IDs, security headers
   (HSTS/X-Frame-Options/etc.), Redis-backed rate limiting (per API key
   and per IP, on the chat and auth-sensitive endpoint groups), and a
