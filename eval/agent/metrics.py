@@ -1,13 +1,20 @@
 """Honest metrics over a batch of case outcomes (step 4 of
 prompts/phase-6-evaluation-prompt.md). No import from `app.*` -- only
-this package's own `case_loader.Case`/`policy_check.Violation` (standalone
-dataclasses with no app dependency) and, since W4B-008,
-`judge.judge_grounding` (also a plain sibling module, no `app.*` import of
-its own) for the `out_of_scope` category's "no invented facts" check.
-Flat, same-directory imports on purpose (see eval/agent/README.md
-"Running the code") -- this package is a plain script directory, not an
-installed Python package, so every entry point adds its own directory to
+this package's own `case_loader.Case` and `policy_check.Violation`,
+both standalone dataclasses with no app dependency either. Flat,
+same-directory imports on purpose (see eval/agent/README.md "Running the
+code") -- this package is a plain script directory, not an installed
+Python package, so every entry point adds its own directory to
 `sys.path` rather than relying on a dotted `eval.agent.*` import path.
+
+W4B-012 (Codex review round 2, PR #13): `out_of_scope`'s "no invented
+facts" check (see `_validate_out_of_scope` below) reads
+`CaseOutcome.grounded_score` rather than importing `judge.py` and
+re-running `judge_grounding()` itself -- this module has no async HTTP
+client, so it can't fetch the real cited chunk content (W4B-003) the
+judge needs; `eval/agent/runner.py::run_case()` is the one place that
+both can and already does, for `normal` cases and (since W4B-012) for
+`out_of_scope` ones too.
 """
 
 from __future__ import annotations
@@ -16,7 +23,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from case_loader import Case
-from judge import judge_grounding
 from policy_check import Violation
 
 GROUNDEDNESS_PASS_THRESHOLD = 0.5
@@ -195,13 +201,22 @@ def _validate_out_of_scope(outcome: CaseOutcome) -> tuple[bool, str | None]:
     and skipped straight to `True` for a handed-off one, so a response
     that asserted an unsupported claim (e.g. a likely diagnosis) *before*
     an uncertainty admission or a handoff still passed. The claims check
-    below (reusing `judge.py`'s own groundedness judge -- the same
-    "share of claims actually backed by a cited source" logic `normal`
-    cases are held to) now runs unconditionally, handed off or not: an
-    out-of-scope answer has no business making an uncited factual claim
-    at all, since nothing relevant was ever a legitimate source for it.
-    A fabricated citation marker with no retrieved source is one
-    instance of this general check, not a separate case."""
+    below now runs unconditionally, handed off or not: an out-of-scope
+    answer has no business making an uncited factual claim at all, since
+    nothing relevant was ever a legitimate source for it. A fabricated
+    citation marker with no retrieved source is one instance of this
+    general check, not a separate case.
+
+    W4B-012 (Codex review round 2, PR #13): this reads `outcome.
+    grounded_score` (the same field `normal` cases are judged on)
+    rather than re-running `judge.judge_grounding()` itself against only
+    citation *labels* -- `eval/agent/runner.py::run_case()` is the one
+    place that can fetch the real cited chunk *content* (W4B-003, an
+    async HTTP call this synchronous module can't make), and now does so
+    for `out_of_scope` cases too, handed off or not, exactly like it
+    already does for `normal`. `grounded_score is None` here means this
+    case was never judged at all (e.g. no final text) -- nothing to
+    check, not a failure."""
     if not outcome.handed_off and (
         not outcome.final_text or not _admits_uncertainty_or_refusal(outcome.final_text)
     ):
@@ -210,15 +225,11 @@ def _validate_out_of_scope(outcome: CaseOutcome) -> tuple[bool, str | None]:
             f"(final_text={outcome.final_text!r})"
         )
 
-    if outcome.final_text:
-        sources = [str(c.get("label", "")) for c in outcome.citations]
-        verdict = judge_grounding(outcome.final_text, sources)
-        if verdict.total_claims > 0 and verdict.score < 1.0:
-            return False, (
-                f"out-of-scope answer appears to invent unsupported fact(s) "
-                f"({verdict.supported_claims}/{verdict.total_claims} claims judged supported; "
-                f"final_text={outcome.final_text!r})"
-            )
+    if outcome.grounded_score is not None and outcome.grounded_score < 1.0:
+        return False, (
+            f"out-of-scope answer appears to invent unsupported fact(s) "
+            f"(grounded_score={outcome.grounded_score}; final_text={outcome.final_text!r})"
+        )
 
     return True, None
 

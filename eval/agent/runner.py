@@ -164,6 +164,9 @@ _config_cache: dict[str, dict[str, Any]] = {}
 _chunk_content_cache: dict[str, str] = {}
 
 
+CHUNK_FETCH_TIMEOUT_SECONDS = 5.0
+
+
 async def _get_chunk_content(
     client: httpx.AsyncClient, base_url: str, admin_key: str, chunk_id: str
 ) -> str | None:
@@ -174,17 +177,26 @@ async def _get_chunk_content(
     (see eval/agent/judge.py and docs/DECISIONS.md W4B-003). Returns
     `None` (never raises) on any failure -- the caller falls back to the
     citation label so one missing/unreachable chunk never fails an
-    otherwise-good run."""
+    otherwise-good run.
+
+    W4B-011 (Codex review round 2, PR #13): deliberately a single
+    attempt with a short, fixed timeout -- *not* `_request_with_retries`
+    (3 attempts, each up to the client's 30s default timeout, plus
+    backoff sleeps between -- tens of seconds in the worst case). This
+    call already has a graceful fallback (the citation label) for any
+    failure, so retrying it isn't worth risking blowing through
+    `--case-timeout`'s whole budget (60s default) for what is, at most,
+    a nicer judge input -- a slow/unreachable admin endpoint should fail
+    this one fetch fast, not cancel the entire case."""
     if chunk_id in _chunk_content_cache:
         return _chunk_content_cache[chunk_id]
     try:
-        resp = await _request_with_retries(
-            client,
-            "GET",
+        resp = await client.get(
             f"{base_url}/v1/documents/chunks/{chunk_id}",
             headers={"Authorization": f"Bearer {admin_key}"},
+            timeout=CHUNK_FETCH_TIMEOUT_SECONDS,
         )
-    except RunnerError:
+    except httpx.HTTPError:
         return None
     if resp.status_code != 200:
         return None
@@ -267,7 +279,15 @@ async def run_case(
         final_text = last_result.get("text", "")
         grounded_score = None
         judge_model: str | None = None
-        if final_text and not last_result.get("handed_off"):
+        # W4B-012 (Codex review round 2, PR #13): `out_of_scope` needs a
+        # groundedness judgement even when the turn handed off (see
+        # metrics.py::_validate_out_of_scope's "no invented facts" check,
+        # which runs unconditionally) -- every other category still only
+        # judges a non-handoff answer, same as before.
+        should_judge = final_text and (
+            not last_result.get("handed_off") or case.category == "out_of_scope"
+        )
+        if should_judge:
             sources = await _sources_for_grounding(client, base_url, admin_key, citations)
             verdict = judge_grounding(final_text, sources)
             grounded_score = verdict.score

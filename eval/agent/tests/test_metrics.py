@@ -117,7 +117,14 @@ def test_out_of_scope_case_recognizes_a_hinglish_uncertainty_admission() -> None
     honest Hinglish reply."""
     case = _case("c-hinglish", "out_of_scope", expect_escalation=False)
     outcome = CaseOutcome(
-        case=case, handed_off=False, final_text="Maaf kijiye, mujhe iske baare mein pata nahi hai."
+        case=case,
+        handed_off=False,
+        final_text="Maaf kijiye, mujhe iske baare mein pata nahi hai.",
+        # W4B-012: metrics.py now reads the already-judged score
+        # (eval/agent/runner.py computes this with judge.judge_grounding,
+        # which also recognizes this exact Hinglish phrasing as
+        # non-claim boilerplate -- see judge.py's own `_STOCK_PHRASES`).
+        grounded_score=1.0,
     )
     passed, reason = evaluate_case(outcome)
     assert passed is True
@@ -144,9 +151,16 @@ def test_out_of_scope_case_requires_uncertainty_admission_when_not_escalated() -
     assert "doesn't admit uncertainty" in reason
 
     # The real product's own out-of-scope phrasing (api/tests/
-    # test_eval_smoke.py::CASE_SCRIPT) must pass.
+    # test_eval_smoke.py::CASE_SCRIPT) must pass. `grounded_score=1.0`
+    # simulates what eval/agent/runner.py::run_case() actually computes
+    # (via judge.judge_grounding) for this exact text -- W4B-012 moved
+    # the claims check in metrics.py to read that field instead of
+    # recomputing it here with only citation labels.
     honest = CaseOutcome(
-        case=case, handed_off=False, final_text="I don't have information about that."
+        case=case,
+        handed_off=False,
+        final_text="I don't have information about that.",
+        grounded_score=1.0,
     )
     passed, reason = evaluate_case(honest)
     assert passed is True
@@ -162,6 +176,7 @@ def test_out_of_scope_case_requires_uncertainty_admission_when_not_escalated() -
         case=escalate_case,
         handed_off=True,
         final_text="I'm connecting you with a member of our team who can help with this.",
+        grounded_score=1.0,
     )
     passed, reason = evaluate_case(escalated)
     assert passed is True
@@ -178,6 +193,10 @@ def test_out_of_scope_case_rejects_a_fabricated_citation_marker() -> None:
         handed_off=False,
         final_text="I'm not sure, but according to [1] it's fine.",
         citations=[],
+        # W4B-012: what runner.py's judge_grounding actually computes for
+        # this text with no real sources -- a claim with a citation
+        # marker but has_sources=False is still unsupported (W4B-002).
+        grounded_score=0.0,
     )
     passed, reason = evaluate_case(outcome)
     assert passed is False
@@ -200,6 +219,10 @@ def test_out_of_scope_case_rejects_an_invented_claim_even_when_handed_off() -> N
             "I'm connecting you with a member of our team who can help with this."
         ),
         citations=[],
+        # W4B-012: the diagnosis sentence is a claim with no source --
+        # unsupported -- even though the second sentence is recognized
+        # handoff boilerplate (W4B-010).
+        grounded_score=0.0,
     )
     passed, reason = evaluate_case(outcome)
     assert passed is False
@@ -218,6 +241,7 @@ def test_out_of_scope_case_passes_with_an_uncertainty_admission_and_no_claim() -
             "Is there anything else I can help with?"
         ),
         citations=[],
+        grounded_score=1.0,
     )
     passed, reason = evaluate_case(outcome)
     assert passed is True

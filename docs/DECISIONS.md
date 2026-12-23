@@ -2537,3 +2537,66 @@ test_out_of_scope_case_recognizes_a_hinglish_uncertainty_admission` /
 `eval/agent/tests/test_runner_resume.py::
 test_resume_reruns_rather_than_fabricates_an_old_format_partial_row` --
 all fail against the pre-round-1 code.
+
+## W4B-010/W4B-011/W4B-012: PR #13 Codex review round 2 (on this track's own PR)
+
+**Context**: Codex's second review of PR #13 (triggered by an explicit
+`@codex review` comment after the round-1 fix commit), three more valid
+findings -- all exposed by round 1's own fixes, not new unrelated bugs.
+
+**W4B-010** (`eval/agent/judge.py`): round 1's widened stock phrase, the
+bare substring `"a member of our team"`, also matched a genuine factual
+claim that merely *mentions* a team member (Codex's example: `"A member
+of our team confirmed your refund"`), wrongly excluding it from
+claim-scoring entirely -- it could score as perfectly grounded with no
+citation at all. **Fixed**: replaced the substring with a regex,
+`_HANDOFF_RE = re.compile(r"connect(?:ing)? you with a member of our
+team")`, checked in `_is_claim()` before the stock-phrase list -- matches
+both real canned phrasings ("I'm connecting you with..."/"...I can
+connect you with...") but not an unrelated sentence that only mentions
+"a member of our team". Test: `eval/agent/tests/test_judge.py::
+test_an_unrelated_factual_claim_mentioning_the_team_is_still_scored`
+(fails pre-fix) plus `test_real_handoff_boilerplate_is_not_a_claim`
+(confirms the two real product strings still aren't claims).
+
+**W4B-011** (`eval/agent/runner.py`): `_get_chunk_content()` (W4B-003)
+reused `_request_with_retries` -- 3 attempts, each up to the client's
+30s default timeout, with backoff sleeps between -- for a best-effort
+fetch that already has a graceful fallback (the citation label) on any
+failure. In the worst case this alone could exceed `--case-timeout`'s
+whole default budget (60s), getting the entire case cancelled and
+recorded as a timeout instead of a completed result, just for a nicer
+judge input. **Fixed**: a single attempt with its own short, fixed
+`CHUNK_FETCH_TIMEOUT_SECONDS = 5.0`, not `_request_with_retries` at all.
+Test: `eval/agent/tests/test_runner_chunk_fetch.py::
+test_chunk_fetch_does_not_retry_and_stays_well_under_the_case_timeout`
+(asserts both the call count and wall-clock time -- fails pre-fix at
+~4.5s/3 calls for a connection failure, the old code's `MAX_RETRIES`
+with backoff).
+
+**W4B-012** (`eval/agent/metrics.py`/`eval/agent/runner.py`): round 1's
+"no invented facts" claims check (W4B-008) called `judge.judge_grounding()`
+*inside metrics.py* using only citation **labels** (`c.get("label", "")`),
+never the real chunk content W4B-003 added `GET /v1/documents/chunks/
+{chunk_id}` specifically to fetch -- metrics.py has no async HTTP client
+of its own to call that endpoint. In practice the heuristic judge never
+inspects content either way (it only checks for a citation marker's
+*presence*, not whether the source actually says that), but a real-LLM
+judge genuinely does compare content, so this mattered for any
+production run with `JUDGE_API_KEY`/`JUDGE_BASE_URL` configured.
+**Fixed**: moved the claims check to read the already-computed
+`CaseOutcome.grounded_score` instead of recomputing it -- `eval/agent/
+runner.py::run_case()` is the one place that can (and already does, for
+`normal`) fetch real content via `_sources_for_grounding()`; its
+`should_judge` condition is widened so `out_of_scope` is judged against
+real content even when the turn handed off (previously only a
+non-handoff answer was ever judged at all, for *any* category).
+`metrics.py` no longer imports `judge.py` at all, restoring its original
+"no sibling-module HTTP dependency" shape. Tests:
+`eval/agent/tests/test_runner_out_of_scope_judging.py::
+test_handed_off_out_of_scope_case_is_still_judged_against_real_chunk_content`
+(respx-mocked end-to-end `run_case()` call, asserts the chunk endpoint
+is actually hit even though `handed_off: true` -- fails pre-fix with 0
+calls); `eval/agent/tests/test_metrics.py`'s `out_of_scope` tests were
+updated to set `grounded_score` directly (what `run_case()` now computes)
+rather than relying on `metrics.py` to recompute it from labels alone.

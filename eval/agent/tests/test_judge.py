@@ -39,3 +39,31 @@ def test_non_claim_text_with_no_sources_scores_perfectly_grounded() -> None:
     verdict = judge_grounding("How can I help you today?", [])
     assert verdict.total_claims == 0
     assert verdict.score == 1.0
+
+
+def test_real_handoff_boilerplate_is_not_a_claim() -> None:
+    """The product's own two real canned handoff/refusal strings (see
+    api/app/agent/graph.py::handoff_node/guard_node) must still be
+    recognized as non-claim boilerplate."""
+    v1 = judge_grounding(
+        "I'm connecting you with a member of our team who can help with this.", []
+    )
+    assert v1.total_claims == 0
+    v2 = judge_grounding(
+        "I'm not able to help with that request. If you need assistance, "
+        "I can connect you with a member of our team.",
+        [],
+    )
+    assert v2.total_claims == 0
+
+
+def test_an_unrelated_factual_claim_mentioning_the_team_is_still_scored() -> None:
+    """Codex review round 2 (W4B-010): the bare substring "a member of
+    our team" used to exclude *any* sentence containing it from
+    claim-scoring, not just actual handoff boilerplate -- so a genuine,
+    uncited factual claim like this one used to score as perfectly
+    grounded."""
+    verdict = judge_grounding("A member of our team confirmed your refund of Rs 500.", [])
+    assert verdict.total_claims == 1
+    assert verdict.supported_claims == 0
+    assert verdict.score == 0.0

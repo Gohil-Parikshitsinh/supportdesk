@@ -32,14 +32,19 @@ import httpx
 
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _CITATION_RE = re.compile(r"\[\d+\]")
+# W4B-010 (Codex review round 2, PR #13): a regex, not the bare substring
+# "a member of our team" -- that substring alone also matched a genuine
+# factual claim like "A member of our team confirmed your refund",
+# wrongly excluding it from claim-scoring (so it could score as
+# "perfectly grounded" with no citation at all). Anchored on the verb
+# ("connect"/"connecting") so it only matches the actual handoff
+# boilerplate ("I'm connecting you with a member of our team...", "...I
+# can connect you with a member of our team") the product actually sends
+# (`api/app/agent/graph.py::handoff_node`/`guard_node`'s refusal text),
+# never an unrelated sentence that merely mentions "a member of our
+# team".
+_HANDOFF_RE = re.compile(r"connect(?:ing)? you with a member of our team")
 _STOCK_PHRASES = (
-    # "a member of our team" (not the longer "connecting you with a
-    # member of our team") so it matches both "I'm connecting you with"
-    # and "I can connect you with" phrasings of the same handoff
-    # boilerplate -- the narrower phrase used to miss the latter, which
-    # the `has_sources` fix below would otherwise have mis-scored as an
-    # unsupported claim.
-    "a member of our team",
     "not able to help with that request",
     "not sure about that yet",
     "let me connect you",
@@ -93,6 +98,8 @@ def _is_claim(sentence: str) -> bool:
     if not s:
         return False
     if s.endswith("?"):
+        return False
+    if _HANDOFF_RE.search(s):
         return False
     return not any(phrase in s for phrase in _STOCK_PHRASES)
 

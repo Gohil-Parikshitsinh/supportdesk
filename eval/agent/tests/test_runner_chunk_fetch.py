@@ -16,6 +16,7 @@ loop directly sidesteps that entirely.
 """
 
 import asyncio
+import time
 
 import httpx
 import respx
@@ -85,3 +86,27 @@ def test_chunk_content_is_fetched_once_and_cached() -> None:
 
     assert first == second == "Standard shipping takes 5-7 days."
     assert route.call_count == 1
+
+
+@respx.mock
+def test_chunk_fetch_does_not_retry_and_stays_well_under_the_case_timeout() -> None:
+    """Codex review round 2 (W4B-011): this must be a single attempt with
+    a short timeout, not `_request_with_retries` (3 attempts x up to the
+    client's 30s timeout, plus backoff sleeps -- tens of seconds, able to
+    blow through `--case-timeout`'s whole 60s default budget on its own).
+    A connection failure must come back fast (well under even the short
+    per-fetch timeout) and the route must only ever be hit once."""
+    _chunk_content_cache.clear()
+    chunk_id = "55555555-5555-5555-5555-555555555555"
+    route = respx.get(f"{BASE_URL}/v1/documents/chunks/{chunk_id}").mock(
+        side_effect=httpx.ConnectError("connection refused")
+    )
+    citations = [{"chunk_id": chunk_id, "document_id": "doc-1", "label": "Refund Policy §2.1"}]
+
+    started = time.monotonic()
+    sources = asyncio.run(_run_sources(citations))
+    elapsed = time.monotonic() - started
+
+    assert sources == ["Refund Policy §2.1"]
+    assert route.call_count == 1
+    assert elapsed < 2.0
