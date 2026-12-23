@@ -169,6 +169,33 @@ BEGIN
             EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', r.nspname, r.proname, r.args, '${OWNER_ROLE}');
         END IF;
     END LOOP;
+
+    -- Codex finding (PR #11, round 2): standalone user-defined types
+    -- (enums, domains, ranges) -- e.g. the `handoff_status` enum from
+    -- api/alembic/versions/f6ec84abd732_..._handoff_columns_and_vault_
+    -- entries.py -- are tracked in pg_type, not pg_class/pg_proc, so
+    -- neither loop above reassigns them; left alone they stay owned by
+    -- the restoring superuser. typtype 'c' (composite) is deliberately
+    -- excluded: every ordinary table/view already has an implicit row
+    -- type here too, and that one's ownership already follows its
+    -- table/view automatically via the pg_class loop above (same as
+    -- indexes -- see that loop's own comment) -- reassigning it again
+    -- here would be redundant, not wrong, but 'e'/'d'/'r' covers every
+    -- kind of *standalone* type this schema actually defines.
+    FOR r IN
+        SELECT t.oid, n.nspname, t.typname
+        FROM pg_type t
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE pg_get_userbyid(t.typowner) = '${POSTGRES_SUPERUSER}'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND t.typtype IN ('e', 'd', 'r')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.objid = t.oid AND d.deptype = 'e'
+          )
+    LOOP
+        EXECUTE format('ALTER TYPE %I.%I OWNER TO %I', r.nspname, r.typname, '${OWNER_ROLE}');
+    END LOOP;
 END
 \$outer\$;
 "

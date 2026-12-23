@@ -2503,3 +2503,62 @@ Codex found, reusing the same patterns already established in
 W4D-003/W4D-004 (project-scoped existence check, `pg_depend`-aware
 ownership walk) rather than introducing a new approach for what's
 really the same class of bug.
+
+## W4D-007: PR #11 Codex finding, round 3 -- reassign restored enum/domain/range type ownership; a correction to W4D-004/006's own stated motivation
+
+**Context**: Codex's third review round found that `restore.sh`'s
+reassignment (W4D-004/W4D-006) walks `pg_class` and `pg_proc` but never
+`pg_type`, so standalone user-defined types -- e.g. the `handoff_status`
+enum (`api/alembic/versions/
+f6ec84abd732_phase5_handoff_columns_and_vault_entries.py`) -- stay
+owned by the restoring superuser after a restore. Codex's stated
+reason: the existing migration's `downgrade()` runs `DROP TYPE IF
+EXISTS handoff_status` as `supportdesk_owner`, which it claimed would
+fail with "must be owner of type ...".
+
+**Decision**: added a third loop to the same reassignment step, over
+`pg_type` (`typtype IN ('e', 'd', 'r')` -- enum/domain/range; a table's
+own implicit row type, `typtype = 'c'`, is deliberately excluded, since
+it already follows its table automatically via the `pg_class` loop,
+same as an index), with the same extension-exclusion logic as the
+other two loops.
+
+**Important correction, found while verifying this (and, in hindsight,
+also relevant to W4D-004/W4D-006)**: tested the *specific* failure
+Codex described -- restored a database with `handoff_status` left
+owned by `postgres`, then ran `DROP TYPE IF EXISTS handoff_status` (and
+separately `DROP TABLE`) as `supportdesk_owner`, *without* this
+reassignment applied -- and both succeeded. Dug further with a
+from-scratch, completely unrelated pair of non-superuser roles (a
+database owned by one, an object owned by the other, no grants, no
+role membership between them): the *database owner* could still
+`DROP`/`ALTER OWNER` the other role's object. This is a genuine,
+reproducible PostgreSQL 16 behavior -- the database owner has implicit
+rights over every object in their own database, not just the ones they
+individually own -- not a misconfiguration specific to this schema.
+So the specific "migration fails" failure mode in all three
+reassignment findings (#25, and this one) does not actually reproduce:
+Alembic (running as `supportdesk_owner`, always this database's owner
+per `infra/postgres/init.sql`'s `ALTER DATABASE ... OWNER TO
+supportdesk_owner`) can already `DROP`/`ALTER` a `postgres`-owned table
+or type without the reassignment step.
+
+**The reassignment step is kept anyway**, for reasons the "migration
+fails" framing undersold: (1) it is still necessary for the
+SECURITY-DEFINER-function case (W4D-004's actual, separately-verified
+motivation) -- a SECURITY DEFINER function's *execution* privileges
+come from its owner, which database-owner DROP rights have no bearing
+on. (2) leaving data objects permanently owned by the bootstrap
+superuser after every restore is still a real, independent correctness/
+consistency problem even though it doesn't break Alembic specifically:
+it silently violates this codebase's own stated invariant
+(`infra/postgres/init.sql`: "supportdesk_owner... owns every table")
+and the ownership would stay inconsistent across unrelated future
+tooling/backups that might assume it.
+
+**Reason**: the fix itself is cheap, idempotent and already verified
+correct, so there's no reason to skip it over a technicality -- but the
+specific rationale Codex (and this track's own two earlier entries)
+gave for *why* it matters doesn't hold up under direct testing, and
+that's worth recording accurately rather than repeating an unverified
+claim as fact.
