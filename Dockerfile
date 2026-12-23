@@ -57,6 +57,12 @@ ENV HTTPS_PROXY=
 
 COPY infra/ infra/
 RUN chown -R appuser:appuser /app/api /app/infra /app/.venv
+# documents_data is mounted here as a named volume (docker-compose.yml /
+# docker-compose.prod.yml). Pre-creating it owned by appuser so Docker
+# seeds the empty named volume with this directory's ownership on first
+# mount -- otherwise Docker creates the mount point as root:root and the
+# non-root USER below can't write into it (see docs/DECISIONS.md).
+RUN mkdir -p /data/documents && chown appuser:appuser /data/documents
 WORKDIR /app/api
 EXPOSE 8000
 USER 10001
@@ -100,6 +106,10 @@ RUN uv sync --frozen --package supportdesk-worker --no-dev --no-cache
 ENV HTTPS_PROXY=
 
 RUN chown -R appuser:appuser /app/worker /app/.venv
+# Same /data/documents pre-creation as the api stage above -- the worker
+# mounts the same named volume and needs to read/write under it too
+# (chunking/embedding ingestion).
+RUN mkdir -p /data/documents && chown appuser:appuser /data/documents
 WORKDIR /app/worker
 USER 10001
 CMD ["celery", "-A", "worker.celery_app", "worker", "--loglevel=info"]
