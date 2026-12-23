@@ -148,6 +148,22 @@ def test_a_citation_marker_pointing_past_the_real_sources_is_not_supported() -> 
     assert in_range.score == 1.0
 
 
+def test_an_admission_immediately_adjacent_to_a_claim_with_no_delimiter_is_still_scored() -> None:
+    """Codex review round 6 (W4B-018): a recognized admission phrase
+    directly followed by more content *on the same clause, with no
+    comma/semicolon at all between them* ("I'm sorry your symptoms are
+    likely a migraine; I'm connecting you with a member of our team.")
+    still exempted the whole clause, including the invented diagnosis."""
+    verdict = judge_grounding(
+        "I'm sorry your symptoms are likely a migraine; "
+        "I'm connecting you with a member of our team.",
+        [],
+    )
+    assert verdict.total_claims == 1
+    assert verdict.supported_claims == 0
+    assert verdict.score == 0.0
+
+
 def test_an_unrelated_factual_claim_mentioning_the_team_is_still_scored() -> None:
     """Codex review round 2 (W4B-010): the bare substring "a member of
     our team" used to exclude *any* sentence containing it from

@@ -43,11 +43,29 @@ _CITATION_RE = re.compile(r"\[\d+\]")
 # (`api/app/agent/graph.py::handoff_node`/`guard_node`'s refusal text),
 # never an unrelated sentence that merely mentions "a member of our
 # team".
-_HANDOFF_RE = re.compile(r"connect(?:ing)? you with a member of our team")
+# W4B-018 (Codex review round 6, PR #13): widened to optionally consume
+# a trailing "who can help/assist ..." relative clause too -- the real
+# canned handoff text (`handoff_node`) is "...a member of our team who
+# can help with this.", and once W4B-018's phrase-boundary peeling could
+# score content *around* a matched phrase on its own, the trailing "who
+# can help with this" was left over as a spurious "claim" (several
+# non-filler words, nothing in `_FILLER_WORDS` recognized it as part of
+# the same boilerplate clause).
+_HANDOFF_RE = re.compile(
+    r"connect(?:ing)? you with a member of our team(?: who can (?:help|assist)\b[^.!?]*)?"
+)
 _STOCK_PHRASES = (
     "not able to help with that request",
     "not sure about that yet",
     "let me connect you",
+    # W4B-018: "let me check" is the same kind of hedge/lead-in as "let
+    # me connect you" (judge_agreement.py's own "...let me check with
+    # the team." fixture) -- now that a matched phrase is peeled out of
+    # its clause rather than exempting the whole thing (see
+    # `_peel_exempt_phrases()`), adding a lead-in phrase like this is
+    # safe: any real claim stated elsewhere in the same clause is still
+    # scored on its own.
+    "let me check",
     # W4B-016 (Codex review round 5, PR #13): "if you need assistance" is
     # the lead-in clause of the *other* real product refusal string
     # (`api/app/agent/graph.py::guard_node`'s "...If you need assistance,
@@ -154,15 +172,87 @@ def _is_exempt_fragment(fragment: str) -> bool:
     return any(phrase in s for phrase in _STOCK_PHRASES)
 
 
-def _is_claim(clause: str) -> bool:
-    s = clause.strip().lower()
+# W4B-018 (Codex review round 6, PR #13): a recognized admission/handoff
+# phrase with *more content on the same clause, no delimiter at all*
+# between them ("I'm sorry your symptoms are likely a migraine" -- no
+# comma after "sorry") still exempted the whole clause, including the
+# trailing, uncited assertion -- `_is_claim`'s substring check doesn't
+# care *where* in the clause the phrase sits or what else is there.
+# `_peel_exempt_phrases()` strips every matched phrase/handoff span out
+# of the clause instead and recurses on what's left on either side, so
+# a real assertion stuck directly onto a known admission still gets
+# scored. A pure left-over fragment of function words ("I'm", "that",
+# ...) with no real content is not promoted to a claim just because it
+# existed -- `_looks_substantive()` requires at least two non-filler
+# words.
+_FILLER_WORDS = {
+    "i",
+    "im",
+    "i'm",
+    "you",
+    "your",
+    "a",
+    "an",
+    "the",
+    "am",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "it's",
+    "its",
+    "me",
+    "my",
+    "we",
+    "our",
+    "that",
+    "this",
+    "to",
+    "for",
+    "of",
+    "and",
+    "but",
+    "so",
+    "with",
+    "about",
+    "in",
+    "at",
+    "on",
+}
+
+
+def _looks_substantive(fragment: str) -> bool:
+    words = re.findall(r"[a-zA-Z']+", fragment.lower())
+    content_words = [w for w in words if w not in _FILLER_WORDS]
+    return len(content_words) >= 2
+
+
+def _peel_exempt_phrases(fragment: str) -> list[str]:
+    """Strips the earliest-starting recognized phrase/handoff match out
+    of `fragment` and recurses on the text before and after it, so
+    content directly adjacent to a known admission (no punctuation
+    separating them at all) is still considered on its own. Returns the
+    substantive residual fragment(s), if any -- an empty list means the
+    whole thing was boilerplate (or only left filler debris behind)."""
+    s = fragment.strip(" ,;:.!-")
     if not s:
-        return False
-    if s.endswith("?"):
-        return False
-    if _HANDOFF_RE.search(s):
-        return False
-    return not any(phrase in s for phrase in _STOCK_PHRASES)
+        return []
+    low = s.lower()
+    best: tuple[int, int] | None = None
+    for phrase in _STOCK_PHRASES:
+        idx = low.find(phrase)
+        if idx != -1 and (best is None or idx < best[0]):
+            best = (idx, idx + len(phrase))
+    m = _HANDOFF_RE.search(low)
+    if m and (best is None or m.start() < best[0]):
+        best = m.span()
+    if best is None:
+        return [s] if _looks_substantive(s) else []
+    start, end = best
+    return _peel_exempt_phrases(s[:start]) + _peel_exempt_phrases(s[end:])
 
 
 def _clauses(sentence: str) -> list[str]:
@@ -196,7 +286,16 @@ def _cited_indices(clause: str) -> list[int]:
 def _heuristic_judge(answer_text: str, *, num_sources: int) -> GroundingVerdict:
     sentences = [s for s in _SENTENCE_RE.split(answer_text) if s.strip()]
     clauses = [c for s in sentences for c in _clauses(s)]
-    claims = [c for c in clauses if _is_claim(c)]
+    # W4B-018: a bare question-ending clause is never a claim (unchanged
+    # from `_is_claim`'s own check); everything else is peeled for a
+    # substantive residual beyond any recognized admission/handoff
+    # phrase, rather than exempted wholesale just for containing one.
+    claims = [
+        residual
+        for c in clauses
+        if not c.strip().endswith("?")
+        for residual in _peel_exempt_phrases(c)
+    ]
     if not claims:
         return GroundingVerdict(score=1.0, total_claims=0, supported_claims=0, model="heuristic")
     # W4B-002 (Codex finding #11): `has_sources` used to be an automatic

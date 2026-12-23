@@ -2724,3 +2724,54 @@ it only rules out citing a source that couldn't possibly exist. Test:
 `eval/agent/tests/test_judge.py::
 test_a_citation_marker_pointing_past_the_real_sources_is_not_supported`
 (fails pre-fix).
+
+## W4B-018: PR #13 Codex review round 6 (on this track's own PR) -- a structural rework, not another one-line patch
+
+**Context**: a sixth `@codex review` pass on PR #13: a recognized
+admission/handoff phrase glued directly onto a separate factual
+assertion *with no delimiter at all between them* ("I'm sorry your
+symptoms are likely a migraine; I'm connecting you with a member of our
+team" -- no comma after "sorry") still exempted the whole clause,
+including the invented diagnosis. Rounds 3-5 all fixed variations of the
+same root cause (an uncertainty/handoff phrase exempting its *entire
+containing fragment*, regardless of what else that fragment said) by
+adding another punctuation boundary to split on; this one has no
+boundary to split on at all, so the same pattern-matching fix wouldn't
+apply again.
+
+**Decision**: a structural change rather than one more boundary pattern.
+`_peel_exempt_phrases()` finds the earliest matching stock phrase/
+handoff span *within* a clause (wherever it sits, with or without
+surrounding punctuation) and recurses on the text before and after it,
+instead of asking "is this whole fragment boilerplate?" -- so content
+directly adjacent to a known admission, with nothing separating them, is
+still extracted and scored. `_looks_substantive()` (>=2 non-filler
+words, `_FILLER_WORDS`) keeps a pure grammatical leftover (a lone "I'm",
+"with the team", "about that in our policies") from being promoted to a
+spurious claim just because *something* was left after peeling out the
+matched phrase -- this is a real risk with word-level peeling (English
+grammar doesn't cleanly delimit at phrase boundaries), caught and fixed
+via `judge_agreement.py`'s own fixtures, not by Codex: an early draft
+(without `_looks_substantive`, and before widening `_HANDOFF_RE` to also
+consume a trailing "...who can help with this" relative clause) turned
+the real handoff canned string's own tail into a spurious claim, and
+turned `judge_agreement.py`'s "...let me check with the team." fixture's
+leftover prepositional phrases into two more. `_STOCK_PHRASES` gained
+`"let me check"` (the same kind of hedge as the existing `"let me
+connect you"`) since peeling, unlike the earlier whole-fragment
+exemption, makes adding a narrow lead-in phrase safe: any real claim
+elsewhere in the same clause is still scored on its own merits, not
+swept away with it.
+
+**Side effect, measured not assumed**: re-ran `judge_agreement.py`
+after every intermediate step of this rework. Final state:
+**agreement_rate improved from 0.9333 to 0.9667/30** -- the lone
+remaining disagreement is the one pre-existing case already noted in
+W4B-002 ("Rs 1500" not in the source); `_looks_substantive`'s length
+floor incidentally also resolved the other pre-existing disagreement
+("Hi! How can I help you today?" -- a 1-word greeting fragment no
+longer clears the 2-content-word floor on its own, for the same reason
+a lone "I'm" doesn't). Test: `eval/agent/tests/test_judge.py::
+test_an_admission_immediately_adjacent_to_a_claim_with_no_delimiter_is_still_scored`
+(fails pre-fix); every prior round's test in this file (W4B-007 through
+W4B-017) re-verified to still pass against the reworked implementation.
