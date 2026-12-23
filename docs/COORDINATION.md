@@ -1688,3 +1688,25 @@ stopped retrying and compensated with a more thorough manual read of
 the one content commit (the round-6 claim-peeling rework) that never
 got an automated second opinion. Queued for merge, second in order
 (A -> B -> C -> D).
+
+### Track D merge reverted -- entrypoint HOME regression
+
+Merged Track D (`25743c2`) then immediately ran the standard post-merge
+fresh-stack check (`docker compose down -v && docker compose up -d
+--build postgres redis api`) -- `api` failed to start:
+`PermissionError: [Errno 13] Permission denied:
+'/root/.postgresql/postgresql.key'`. Root cause: `entrypoint-common.sh`'s
+`setpriv --reuid=10001 --regid=10001 --init-groups` drops uid/gid but
+never changes `$HOME` (stays `/root`, inherited from the root context),
+so asyncpg's SSL-key default-path check (`$HOME/.postgresql/
+postgresql.key`) resolves to a path uid 10001 can't even `stat`. This
+slipped past both my own hands-on verification (I tested the chown
+mechanism in isolation with a trivial `touch`, never a real asyncpg
+connection under the dropped-privilege uid) and the track's own.
+
+Reverted immediately (`git revert -m 1 25743c2` -> `7f31bf4`, pushed to
+`main`), confirmed `docker compose up -d --build postgres redis api`
+healthy again on the reverted `main`. Posted the full failure + root
+cause + fix instructions on PR #11 (now closed by the revert; track
+needs to push a fix to a fresh branch off current `main` for a new PR).
+This is fix round 1 of 2 for Track D.
