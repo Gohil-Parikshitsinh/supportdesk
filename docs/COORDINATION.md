@@ -1342,3 +1342,20 @@ working regardless of whether `uv.lock` has actually been regenerated
 against the real PyTorch CPU index yet. This is cheap, already touches
 files this track owns, and doesn't require undoing the correct
 `pyproject.toml` config change.
+
+## Track A (Backend cleanup) -- review round 2: APPROVE
+
+Fix round 1 (commit `e46270f` on `wave3-backend-cleanup`) independently
+re-verified from scratch: `git diff` confirms every `uv run` invocation
+in `Makefile` and `.github/workflows/ci.yml` now carries `--frozen`
+(matching the convention the root Dockerfile and CI's own initial `uv
+sync --frozen` already used); `pyproject.toml`/`uv.lock`'s CPU-torch
+config untouched, exactly as requested. Re-ran the literal documented
+commands myself: `make lint` -- clean (api/worker ruff clean; `web`'s
+own lint, after a `pnpm install` this worktree was missing, also clean,
+pre-existing style warnings only); `make seed` from completely fresh
+volumes -- works unmodified, 3 tenants, 12 documents uploaded. Both
+previously-broken commands now genuinely work in this exact sandbox.
+
+**Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
+needed. Merging into `integration`.
