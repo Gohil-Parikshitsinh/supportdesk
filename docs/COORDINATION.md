@@ -1146,3 +1146,44 @@ subagent's own word), plus two post-merge fixes this session found and
 had fixed (the eval-endpoint mock wire-up; the non-root documents-volume
 regression). Not merged into `main` -- per the master prompt's own
 standing instruction, that is the user's call to make.
+
+# Wave 3 (backend cleanup + green UI)
+
+Starting point: `integration` at `3739233`, containing Phases 0-7, the
+wave-2 UI, the eval-endpoint wire-up and the documents-volume fix, all
+previously verified. Preflight re-run from fresh volumes before
+launching any Wave 3 subagent (Docker daemon had stopped between
+sessions and lost all images -- rebuilt from scratch):
+
+- `uv run alembic upgrade head` -- single clean head through
+  `e5c5d9561841`.
+- `ruff check app tests` (api) / `ruff check .` (worker) / `mypy app` --
+  all clean (130 source files).
+- `uv run pytest -q` -- **320 passed** in 85s, no hang.
+- `web`: fresh `pnpm install`, `pnpm run typecheck` (clean), `pnpm run
+  test` (**42/42**), `pnpm run e2e` (**29/29** Playwright+axe).
+- Rebuilt all 6 images (api, worker, web, 3 mock tenants) from clean,
+  `docker compose down -v && docker compose up -d`: all 8 services
+  healthy, `make seed`: 3 tenants created, 12 documents uploaded
+  successfully (confirms the wave-2 documents-volume fix holds).
+
+**`docs/design/` does not exist in this repo** -- no design HTML files
+were provided (checked the session's uploads directory too: only the
+wave-3 prompt markdown was attached, no HTML). Per the master prompt's
+own contingency ("If docs/design/ is missing or incomplete, use the
+token spec below and record that in the PR"), Track B will build from
+the token spec in its brief, not a reference design file. Recording this
+up front rather than stopping to ask, per the prompt's own "do not stop
+to ask the user mid-run" guardrail.
+
+Preflight **PASS** -- proceeding to launch Wave 3 subagents.
+
+## Wave 3 status
+
+| Track | Branch | PR | Status | Review round | Open issues |
+|---|---|---|---|---|---|
+| A (Backend cleanup) | `wave3-backend-cleanup` | - | LAUNCHING | 0 | - |
+| B (Green UI) | `wave3-green-ui` | - | LAUNCHING | 0 | docs/design/ missing -- building from token spec |
+
+Merge order (fixed, per master-agent-wave-3 prompt): A then B (B
+consumes A's new tenant-scoped eval endpoint).
