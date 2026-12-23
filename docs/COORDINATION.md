@@ -1250,3 +1250,95 @@ view; (3) give the chat playground's send button an accessible name
 (aria-label or visible text) and add `/playground` (and `/config`) to
 the axe route list so this class of bug is actually caught going
 forward.
+
+## Track A (Backend cleanup) -- review round 1: CHANGES REQUESTED (one fix)
+
+PR #8 (`wave3-backend-cleanup` -> `integration`, 19 files, +956/-42). File
+scope confirmed clean against the brief's glob, with two narrow,
+well-justified, documented out-of-glob touches (`eval/agent/metrics.py`,
+`.github/workflows/ci.yml`'s already-existing bootstrap step) -- same
+precedent as earlier phases' own justified out-of-glob touches. No
+`web`/`widget` files touched. No new Alembic migration (none needed --
+confirmed single head unchanged through `e5c5d9561841`).
+
+Independently re-verified, from fresh containers/volumes, every item:
+
+- **Tenant-scoped eval**: read `app/services/eval_scope.py` and its test
+  suite in full -- genuinely recomputes `total`/`by_category`/`metrics`
+  from the filtered case subset (never a stale filter), confirmed live
+  against a real running server: published a real two-tenant fixture run
+  via `POST /v1/eval/runs` (platform secret), then independently
+  confirmed each tenant's own admin key gets only its own cases with
+  correctly recomputed metrics (not the stale aggregate), a widget key
+  gets 403, no key gets 401, and no run gets 404 -- all via real HTTP
+  calls, not just the unit tests. (One self-caused false alarm during
+  this check, corrected before it went anywhere: an early manual test
+  used a mislabeled variable holding the wrong tenant's key, which
+  looked like a leak for a moment -- re-verified with the correct keys
+  and confirmed the isolation is genuinely correct.)
+- **DB role passwords**: read `infra/postgres/init.sql`'s `\getenv`/
+  `\if`/`RAISE EXCEPTION` fail-fast mechanism in full -- confirmed
+  directly: with both password env vars unset, role creation is refused
+  and neither role exists afterward; with real random passwords set,
+  roles are created with those exact passwords, confirmed by connecting
+  over the **real TCP network** (not a trust-authenticated local socket)
+  from inside a different container -- the real password is accepted,
+  the old hardcoded `'supportdesk_app'`/`'supportdesk_owner'` is
+  correctly rejected. Repeated this same check against a real
+  `docker-compose.prod.yml` stack (fresh volumes, real random
+  `.env.prod` passwords, `postgres`+`redis`+`migrate`+`api`+`worker`
+  brought up, migrate succeeded, api/worker healthy) -- same result.
+- **Worker CPU-torch config**: confirmed `download.pytorch.org` is
+  genuinely unreachable in this sandbox myself (`uv lock` and a direct
+  `curl` both fail identically to Track A's own report) -- not a mistake
+  on their part. The `[tool.uv.sources]`/`[[tool.uv.index]]` config
+  matches `uv`'s own documented mechanism exactly. No false size claim
+  anywhere; the worker image built here is still 6.84GB, as honestly
+  disclosed. Per the master prompt's own guardrail, this is acceptable
+  to merge as-is with the rebuild listed under "Needs your action".
+- **Seed documents**: extracted the actual PDF/DOCX text myself --
+  `refund-policy.pdf` genuinely says "within 7 days" now (was 30),
+  `exchange-policy.docx` genuinely says "there is no day-limit cutoff"
+  (matching `create_exchange.requires: [order_delivered]` exactly, no
+  day-limit requirement in the YAML at all), and the document's own
+  Hindi summary was correctly updated too (was internally
+  self-contradictory, now consistent). Re-seeded a fresh stack and
+  confirmed via a direct `chunks` table query that this corrected text
+  (not the old text) is what's actually indexed/retrievable. Checked
+  CareFirst/QuickLend's own documents against their YAML the same way
+  myself -- confirmed no discrepancy of this kind exists there either
+  (their fee-based policies aren't gated by any validator `requires`
+  entry, a materially different category from the Kapda bug).
+- Full `pytest` (api): **325 passed** (320 baseline + 5 new), matching
+  exactly -- after correcting my own initial test-setup mistake (ran
+  without a worker container / without `RETRIEVAL_FAKE_PROVIDERS=true`
+  wired to the worker process, which produced spurious failures/hangs
+  unrelated to this PR; fixed and re-ran clean). `ruff`/`mypy` (api +
+  worker): clean.
+
+**One real, independently-confirmed issue requiring a fix (round 1 of
+2)**: `worker/pyproject.toml`'s new `[tool.uv.sources]` declaration is
+unmatched by `worker/uv.lock` (necessarily, since `download.pytorch.org`
+can't be reached here to regenerate it) -- and this makes **every bare
+`uv run ...` invocation** (not just a rebuild) try to auto-resolve
+against that unreachable host and fail outright, in any environment
+without that host's network access. Confirmed directly: `make lint` and
+`make seed`, run exactly as documented with no modification, both fail
+with the identical `download.pytorch.org` tunnel error -- not just the
+already-acknowledged worker-image-size verification gap. The project's
+own `Makefile` and `.github/workflows/ci.yml` call `uv run` bare (no
+`--frozen`) after an initial `uv sync --frozen`, so this silently breaks
+every one of this project's own standard dev/CI commands (`make test`,
+`make lint`, `make typecheck`, `make migrate`, `make seed`, and CI's
+post-sync steps) in any network-restricted environment -- exactly the
+kind this entire project has been developed and verified in across
+every prior wave. (Docker image builds are unaffected -- the Dockerfile
+already uses `--frozen` for both `uv sync` calls.)
+
+Requesting a narrow, zero-network-dependency fix: make the Makefile's
+and CI workflow's bare `uv run` invocations resilient to an unsynced
+lockfile (e.g. add `--frozen` consistently) so standard commands keep
+working regardless of whether `uv.lock` has actually been regenerated
+against the real PyTorch CPU index yet. This is cheap, already touches
+files this track owns, and doesn't require undoing the correct
+`pyproject.toml` config change.
