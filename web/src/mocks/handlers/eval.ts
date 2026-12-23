@@ -51,7 +51,15 @@ function evalRunFor(tenantSlug: string, scope: 'tenant' | 'platform'): EvalRun {
     byCategory.set(c.category, entry)
   }
 
-  const passedCount = cases.filter((c) => c.passed).length
+  // W4C-006 (item 22, Wave 4 Codex finding PR #3): `correct_escalation`
+  // must be the pass rate among cases actually labelled as expecting an
+  // escalation decision (`category === 'escalation'`) -- same per-
+  // category filtering this function already uses correctly for
+  // `policy_violations` below (`category === 'guardrails'`), not a pass
+  // rate computed indiscriminately across every category (refund
+  // lookups, tone, etc. have nothing to do with whether the agent
+  // escalated correctly).
+  const escalationCases = cases.filter((c) => c.category === 'escalation')
 
   // Platform-wide scope reads as a larger, slightly different-looking
   // run (more cases, a blended pass rate) purely so the two views are
@@ -69,7 +77,9 @@ function evalRunFor(tenantSlug: string, scope: 'tenant' | 'platform'): EvalRun {
     scope,
     metrics: {
       groundedness: Number((0.91 + scaled.groundednessAdj).toFixed(2)),
-      correct_escalation: Number((passedCount / cases.length).toFixed(2)),
+      correct_escalation: Number(
+        (escalationCases.filter((c) => c.passed).length / escalationCases.length).toFixed(2),
+      ),
       policy_violations: cases.filter((c) => !c.passed && c.category === 'guardrails').length,
     },
     by_category: Array.from(byCategory.entries()).map(([category, v]) => ({ category, ...v })),

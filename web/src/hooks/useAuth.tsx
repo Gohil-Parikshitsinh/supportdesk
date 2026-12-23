@@ -19,8 +19,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (key: string) => {
       setStoredApiKey(key)
       setApiKey(key)
+      // W4C-003 (item 19, Wave 4 Codex finding PR #3): none of this
+      // app's query keys (e.g. `['handoffs', status]`, see
+      // `useHandoffs.ts`) include a tenant identifier, so switching
+      // tenants via `DemoTenantSwitcher` (which calls `signIn` again
+      // with a *different* tenant's key, same as this function) left
+      // every previous tenant's cached data sitting under those same
+      // keys -- stale data from tenant A rendered (even if only
+      // momentarily, while a background refetch was in flight) right
+      // after switching to tenant B. `signOut` below already clears the
+      // cache for exactly this reason; `signIn` needs the same
+      // treatment since it's also the tenant-switch path, not just the
+      // initial-sign-in one (where there's nothing cached to clear yet
+      // anyway, so this is a no-op there).
+      queryClient.clear()
     },
-    [],
+    [queryClient],
   )
 
   const signOut = React.useCallback(() => {

@@ -6,8 +6,7 @@
  * `fetch`, so no extra plumbing is needed to mock these in dev/test.
  */
 import { authHeader } from '@/api/client'
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
+import { resolveApiBaseUrl } from '@/lib/apiBase'
 
 export class ApiError extends Error {
   status: number
@@ -40,7 +39,9 @@ export interface RequestOptions {
 }
 
 export async function pendingRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const url = new URL(path, API_BASE_URL)
+  // W4C-001: resolve against window.location.origin when the configured
+  // base is empty/unset, rather than throwing on `new URL(path, '')`.
+  const url = new URL(path, resolveApiBaseUrl())
   if (options.query) {
     for (const [key, value] of Object.entries(options.query)) {
       if (value !== undefined) url.searchParams.set(key, String(value))

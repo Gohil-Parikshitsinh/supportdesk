@@ -2,6 +2,7 @@ import { AlertTriangleIcon, CheckCircle2Icon, ExternalLinkIcon, FlaskConicalIcon
 import * as React from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
 
+import { hasPlatformCredential } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -49,8 +50,17 @@ function MetricCard({
 }
 
 export function EvalPage() {
+  // W4C-002 (item 18, Wave 4 Codex finding PR #7): "Platform" scope
+  // always failed for tenant admins -- there's no platform sign-in flow
+  // anywhere in the dashboard for them to actually use it. Hide the
+  // option entirely unless a platform credential is actually
+  // available/signed-in (currently never, see `hasPlatformCredential`),
+  // and force `scope` back to `'tenant'` if access is ever lost mid-
+  // session with `'platform'` still selected.
+  const canUsePlatformScope = hasPlatformCredential()
   const [scope, setScope] = React.useState<'tenant' | 'platform'>('tenant')
-  const run = useLatestEvalRun(scope)
+  const effectiveScope = canUsePlatformScope ? scope : 'tenant'
+  const run = useLatestEvalRun(effectiveScope)
   const [category, setCategory] = React.useState<string>('all')
   const [passFilter, setPassFilter] = React.useState<'all' | 'passed' | 'failed'>('all')
 
@@ -71,20 +81,22 @@ export function EvalPage() {
       <PageHeader
         title="Eval results"
         description={
-          scope === 'tenant'
+          effectiveScope === 'tenant'
             ? "Your tenant's results -- automated judge scoring of the latest agent run against your seeded test cases."
             : 'Platform -- automated judge scoring aggregated across every tenant.'
         }
         actions={
-          <SegmentedControl
-            label="Scope"
-            value={scope}
-            onChange={setScope}
-            options={[
-              { value: 'tenant', label: "Your tenant's results" },
-              { value: 'platform', label: 'Platform' },
-            ]}
-          />
+          canUsePlatformScope ? (
+            <SegmentedControl
+              label="Scope"
+              value={scope}
+              onChange={setScope}
+              options={[
+                { value: 'tenant', label: "Your tenant's results" },
+                { value: 'platform', label: 'Platform' },
+              ]}
+            />
+          ) : undefined
         }
       />
 

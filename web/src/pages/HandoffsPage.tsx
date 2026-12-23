@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangleIcon, HeadsetIcon, RadioIcon, SendIcon, SearchIcon } from 'lucide-react'
+import { AlertTriangleIcon, CheckIcon, HeadsetIcon, RadioIcon, SendIcon, SearchIcon, UserCheckIcon } from 'lucide-react'
 import * as React from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -157,6 +157,21 @@ function HandoffDetail({
     )
   }
 
+  // Shared by the "C"/"E" keyboard shortcuts below and the mobile/tablet
+  // Claim/Resolve buttons in the header (item 17, Wave 4 Codex finding
+  // PR #7): those actions previously existed only in `CustomerPanel`,
+  // whose column is `hidden ... lg:block` -- below the `lg` breakpoint a
+  // touch/mobile user had no way to claim or resolve a handoff at all.
+  function doClaim() {
+    claim.mutate({ handoffId: handoff.id, agentName }, { onSuccess: () => onClaimed(handoff.id) })
+  }
+  function doResolve() {
+    resolve.mutate(
+      { handoffId: handoff.id, handBackToBot: false },
+      { onSuccess: () => { toast.success('Resolved'); onResolved() } },
+    )
+  }
+
   // "C" to claim and "E" to resolve, scoped to whichever handoff is
   // currently selected (see HandoffsPage's J/K navigation) -- skipped
   // while typing in the composer or anywhere else text is being entered.
@@ -164,15 +179,8 @@ function HandoffDetail({
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null
       if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName)) return
-      if (e.key.toLowerCase() === 'c' && handoff.status === 'open') {
-        claim.mutate({ handoffId: handoff.id, agentName }, { onSuccess: () => onClaimed(handoff.id) })
-      }
-      if (e.key.toLowerCase() === 'e' && isMine) {
-        resolve.mutate(
-          { handoffId: handoff.id, handBackToBot: false },
-          { onSuccess: () => { toast.success('Resolved'); onResolved() } },
-        )
-      }
+      if (e.key.toLowerCase() === 'c' && handoff.status === 'open') doClaim()
+      if (e.key.toLowerCase() === 'e' && isMine) doResolve()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -191,6 +199,22 @@ function HandoffDetail({
             <HandoffStatusBadge status={handoff.status} />
           </div>
           <p className="text-muted-foreground mt-0.5 text-xs">Waiting {formatWaitDuration(handoff.created_at)}</p>
+        </div>
+        {/* Below `lg`, `CustomerPanel`'s column (which normally holds
+            these) is `hidden` -- these mirror its Claim/Resolve buttons
+            so a touch/mobile user can still act on a handoff. Hidden at
+            `lg:` to avoid showing both at once. */}
+        <div className="flex shrink-0 gap-2 lg:hidden">
+          {handoff.status === 'open' && (
+            <Button size="sm" onClick={doClaim} disabled={claim.isPending}>
+              <UserCheckIcon /> Claim
+            </Button>
+          )}
+          {isMine && (
+            <Button size="sm" onClick={doResolve} disabled={resolve.isPending}>
+              <CheckIcon /> Resolve
+            </Button>
+          )}
         </div>
       </div>
 
@@ -309,6 +333,12 @@ export function HandoffsPage() {
   const queryClient = useQueryClient()
   const claim = useClaimHandoff()
   const resolve = useResolveHandoff()
+  // Set right before `fetchNextPage()` (see `handleLoadMore` below) so
+  // the freeze effect can tell "the queue grew because the user asked
+  // for another page" apart from "the queue grew because a live WS/poll
+  // update arrived" -- only the latter should count towards the "N new
+  // escalations -- show" pill (item 20, Wave 4 Codex finding PR #3).
+  const loadingMoreRef = React.useRef(false)
 
   React.useEffect(() => {
     if (!deepLinkConversationId || !allForDeepLink.data) return
@@ -337,13 +367,22 @@ export function HandoffsPage() {
   // inserts a row out from under whoever's reading the queue -- new
   // arrivals surface as a "N new" pill instead (rubric line 7).
   React.useEffect(() => {
-    if (queue.data && frozenIds === null) setFrozenIds(queue.data.map((h) => h.id))
+    if (!queue.data) return
+    if (frozenIds === null || loadingMoreRef.current) {
+      setFrozenIds(queue.data.map((h) => h.id))
+      loadingMoreRef.current = false
+    }
   }, [queue.data, frozenIds])
 
   function changeStatus(next: HandoffStatus) {
     setStatus(next)
     setFrozenIds(null)
     setSelectedId(null)
+  }
+
+  function handleLoadMore() {
+    loadingMoreRef.current = true
+    void queue.fetchNextPage()
   }
 
   const frozen = React.useMemo(
@@ -501,6 +540,16 @@ export function HandoffsPage() {
                     />
                   ))}
                 </ol>
+              )}
+              {queue.hasNextPage && (
+                <button
+                  type="button"
+                  onClick={handleLoadMore}
+                  disabled={queue.isFetchingNextPage}
+                  className="text-muted-foreground hover:text-foreground hover:bg-accent/40 shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium disabled:opacity-60"
+                >
+                  {queue.isFetchingNextPage ? 'Loading more...' : 'Load more'}
+                </button>
               )}
             </CardContent>
           </Card>

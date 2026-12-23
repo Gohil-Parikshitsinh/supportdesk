@@ -29,3 +29,14 @@ export function authHeader(): Record<string, string> {
   const key = getStoredApiKey()
   return key ? { Authorization: `Bearer ${key}` } : {}
 }
+
+/** W4C-002 (see docs/DECISIONS.md): there is no platform-level sign-in
+ * flow anywhere in the dashboard yet -- "signed in" only ever means "this
+ * tab holds a *tenant* admin API key" (see `getStoredApiKey` above), and
+ * nothing distinguishes a platform-scoped credential from one. Always
+ * `false` for now; this is the single place to flip once a real platform
+ * credential concept exists, so every platform-only UI affordance (e.g.
+ * the Eval page's "Platform" scope option) can gate on one function. */
+export function hasPlatformCredential(): boolean {
+  return false
+}
