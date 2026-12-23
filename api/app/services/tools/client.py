@@ -15,7 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.secrets.service import decrypt_secret_ref
 from app.services.tools.service import get_tool_by_name
-from app.services.tools.ssrf_guard import UnsafeToolUrlError, assert_safe_tool_execution_url
+from app.services.tools.ssrf_guard import (
+    UnsafeToolUrlError,
+    assert_safe_tool_execution_url,
+    safe_tool_transport,
+)
 
 TIMEOUT_SECONDS = 10.0
 MAX_RETRIES = 2
@@ -100,7 +104,11 @@ async def call_tool(
     # *spec* URL, never the `servers`/base URL the spec declares, which a
     # legitimately-hosted spec can still point anywhere, including a
     # loopback/private/link-local address or the cloud metadata endpoint,
-    # 169.254.169.254). Re-resolves DNS fresh every call.
+    # 169.254.169.254). Re-resolves DNS fresh every call. This early check
+    # alone can't close a DNS-rebinding gap against whatever the request
+    # below independently resolves at connect time -- `safe_tool_transport()`
+    # (used for the actual request) pins the real TCP connection to the
+    # exact address this validated, so only one resolution ever happens.
     try:
         assert_safe_tool_execution_url(url)
     except UnsafeToolUrlError as exc:
@@ -116,7 +124,9 @@ async def call_tool(
     start = time.monotonic()
     response: httpx.Response | None = None
 
-    async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
+    async with httpx.AsyncClient(
+        timeout=TIMEOUT_SECONDS, transport=safe_tool_transport()
+    ) as client:
         for attempt in range(1, max_attempts + 1):
             try:
                 response = await client.request(
@@ -132,6 +142,12 @@ async def call_tool(
                         f"{tool.method} {url} failed after {attempt} attempt(s): {exc}"
                     ) from exc
                 continue
+            except UnsafeToolUrlError as exc:
+                # Raised from inside `safe_tool_transport()`'s connect
+                # step (a host that validated above but then resolved
+                # somewhere unsafe at actual connect time -- DNS
+                # rebinding) -- never retried, same as the pre-check above.
+                raise ToolCallError(f"Refusing to call {tool_name!r}: {exc}") from exc
             if response.status_code >= 500 and attempt < max_attempts:
                 continue
             break

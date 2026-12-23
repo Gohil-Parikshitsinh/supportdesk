@@ -2485,3 +2485,66 @@ missing/malformed response, rather than adding a second, different
 partial-trust policy.
 
 ## W4A-010: see docs/CONTRACTS.md "Tool execution SSRF guard" (PR #10 Codex finding, confirmed still present on `main`) -- `app/services/tools/client.py::call_tool` sent every request to `tool.base_url` with no destination validation at all; fixed by re-checking (fresh DNS resolution, same private/loopback/link-local/reserved-address rejection logic as the existing import-time guard) immediately before every actual request, against a new `allowed_tool_execution_hosts` allowlist.
+
+## W4A-011: round-2 fixes from Codex's review of this PR (#14) -- DNS-rebinding TOCTOU, prod SSRF allowlist default, Anthropic schema-tool name collision
+
+**Context**: Codex reviewed PR #14 (this track's own PR) and raised three
+findings against the fixes already in it.
+
+1. **[P1]** `assert_safe_tool_execution_url` (W4A-010) resolves DNS once
+   to *validate* a host, but the actual request afterward (`httpx`/
+   `httpcore`) resolves the same hostname *again*, independently -- an
+   attacker controlling DNS for their tool's hostname could return a
+   public address for the check and a private/metadata address
+   (`169.254.169.254`) moments later for the real connection (classic
+   DNS-rebinding SSRF). A re-check alone, no matter how fresh, can't close
+   a gap between two *separate* resolutions.
+2. **[P2]** `allowed_tool_execution_hosts`' default includes `localhost`/
+   `127.0.0.1` (matching the existing `allowed_tool_import_hosts`
+   pattern) for local dev/tests, but `docker-compose.prod.yml` never
+   overrode it -- a production deployment would silently inherit that
+   dev-only allowlist, letting a tool call reach a loopback listener
+   inside the API container itself.
+3. **[P2]** `AnthropicLLM`'s synthetic schema tool (W4A-002) is always
+   named `respond_with_schema` -- a real, tenant-imported business tool
+   could legitimately share that exact name, in which case the response
+   parser couldn't tell the two apart and would misidentify (drop) a
+   genuine business tool call as the schema response.
+
+**Fixed**:
+1. `app/services/tools/ssrf_guard.py`: `_PinnedResolutionBackend` (a
+   custom `httpcore.AnyIOBackend`) resolves DNS exactly once, inside
+   `connect_tcp` itself (the actual connection step), and connects
+   straight to the one address it validated -- `SSRFSafeToolTransport`/
+   `safe_tool_transport()` wires this in as `call_tool`'s `httpx.
+   AsyncClient` transport. TLS SNI/certificate-hostname verification is
+   unaffected (`httpcore` passes the *origin* host to `start_tls`
+   separately, not whatever `connect_tcp` itself connects to) -- only the
+   raw TCP destination is pinned. Tests:
+   `tests/test_tools_ssrf_guard.py` (a scripted "DNS-rebinding" host --
+   first `getaddrinfo` call returns a public address, any later call
+   would return a private one -- asserts the backend never performs that
+   second lookup and connects to the first, validated address).
+2. `docker-compose.prod.yml`: explicit `ALLOWED_TOOL_EXECUTION_HOSTS:
+   ${ALLOWED_TOOL_EXECUTION_HOSTS:-[]}` on the `api` service, overriding
+   the dev-friendly app-level default to empty unless a real deployment
+   explicitly configures it.
+3. `app/llm/anthropic_client.py`: `_unique_schema_tool_name()` checks the
+   real tools offered this call and suffixes the synthetic tool's name
+   (`respond_with_schema__1`, `__2`, ...) until there's no collision,
+   used consistently for both `tool_choice` and identifying the schema
+   block in the response. Test:
+   `tests/test_llm_anthropic.py::test_business_tool_named_respond_with_schema_is_not_misidentified`.
+
+**Reason**: (1) pinning the actual connection is the standard, complete
+fix for this exact TOCTOU/DNS-rebinding shape -- a second validate-and-
+reject re-check, however fresh, can never fully close it, since the
+gap is between the check's resolution and a *separate* one, not staleness
+of a single resolution. (2) explicit per-deployment override at the
+compose level (not changing the shared default itself, which dev/tests
+still rely on) is the minimal, safest fix, consistent with how every
+other secret/required value in that file is already handled (`:?set a
+real ... in .env.prod` / explicit production overrides). (3) a
+collision-avoidance rename is simpler and more robust than trying to
+reject/rewrite an imported tool's name elsewhere, and only ever changes
+anything on the rare call where a real collision actually exists.

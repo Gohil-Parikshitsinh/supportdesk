@@ -22,10 +22,20 @@ which always want a structured answer and never offer tools) is the
 schema tool still forced, so those callers keep a guaranteed-structured
 response.
 
+(Codex review finding on this same PR): a real, tenant-imported business
+tool could legitimately be named `respond_with_schema` -- the exact
+synthetic tool name -- in which case the response parser couldn't tell
+the two apart and would misidentify a genuine business tool call as the
+schema response, silently dropping it. `_unique_schema_tool_name()`
+disambiguates (suffixes until there's no collision) before every call
+that offers both, so the synthetic tool's name never collides with a
+real one.
+
 Retries (429/5xx) and the 30s timeout are the `anthropic` SDK's own
 `max_retries`/`timeout`, exactly like `OpenAICompatibleLLM`.
 """
 
+import itertools
 from typing import Any
 
 from anthropic import AsyncAnthropic
@@ -36,6 +46,24 @@ TIMEOUT_SECONDS = 30.0
 MAX_RETRIES = 2
 DEFAULT_MAX_TOKENS = 1024
 _SCHEMA_TOOL_NAME = "respond_with_schema"
+
+
+def _unique_schema_tool_name(business_tools: list[dict[str, Any]]) -> str:
+    """A real (tenant-imported) tool could legitimately be named
+    `respond_with_schema` -- if it were offered under the exact same name
+    as the synthetic schema tool, the response parser below couldn't tell
+    the two apart (`block.name == _SCHEMA_TOOL_NAME` would misidentify a
+    genuine business tool call as the schema response and silently drop
+    it, never executing it). Disambiguates by suffixing until there's no
+    collision, rather than ever risking that misidentification."""
+    existing_names = {t["name"] for t in business_tools}
+    if _SCHEMA_TOOL_NAME not in existing_names:
+        return _SCHEMA_TOOL_NAME
+    for suffix in itertools.count(1):
+        candidate = f"{_SCHEMA_TOOL_NAME}__{suffix}"
+        if candidate not in existing_names:
+            return candidate
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _split_system_and_turns(messages: list[ChatMsg]) -> tuple[str, list[dict[str, Any]]]:
@@ -100,14 +128,16 @@ class AnthropicLLM:
         if system:
             kwargs["system"] = system
 
+        schema_tool_name = _SCHEMA_TOOL_NAME
         if response_schema is not None:
+            business_tools = _to_anthropic_tools(tools) or []
+            schema_tool_name = _unique_schema_tool_name(business_tools)
             schema_tool = {
-                "name": _SCHEMA_TOOL_NAME,
+                "name": schema_tool_name,
                 "description": "Respond with exactly this JSON shape when you are not "
                 "calling one of the other tools below.",
                 "input_schema": response_schema,
             }
-            business_tools = _to_anthropic_tools(tools) or []
             kwargs["tools"] = [*business_tools, schema_tool]
             if business_tools:
                 # Real tools are also on offer this call -- let the model
@@ -115,7 +145,7 @@ class AnthropicLLM:
                 # making the real ones unreachable (see module docstring).
                 kwargs["tool_choice"] = {"type": "auto"}
             else:
-                kwargs["tool_choice"] = {"type": "tool", "name": _SCHEMA_TOOL_NAME}
+                kwargs["tool_choice"] = {"type": "tool", "name": schema_tool_name}
         elif tools:
             kwargs["tools"] = _to_anthropic_tools(tools)
 
@@ -128,7 +158,7 @@ class AnthropicLLM:
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type == "tool_use":
-                if block.name == _SCHEMA_TOOL_NAME:
+                if block.name == schema_tool_name:
                     parsed = dict(block.input)
                 else:
                     tool_calls.append(
