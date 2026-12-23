@@ -1068,3 +1068,41 @@ the orchestrator). Launching a narrowly scoped fix subagent on branch
 `/data/documents` for both the `api` and `worker` Dockerfile stages, and
 verify with a real document upload through to `ready` status against
 both stacks.
+
+## Fix for the non-root documents-volume regression -- review: PASS, merging
+
+PR #6 (`fix-nonroot-documents-volume` -> `integration`), a minimal
+2-location Dockerfile change (+10/-0, one file): `RUN mkdir -p
+/data/documents && chown appuser:appuser /data/documents` added before
+`USER 10001` in both the `api` and `worker` stages, so Docker seeds the
+empty named volume with the right ownership on first mount instead of
+defaulting to `root:root`. Every other non-root `chown -R` line and both
+`HEALTHCHECK` directives confirmed untouched.
+
+Independently re-verified from scratch (own rebuild, not reused from the
+subagent's images): rebuilt all images from the fixed Dockerfile, fresh
+`docker compose down -v` + `up -d`, `make seed` -> succeeded (previously
+failed with `PermissionError`), polled the `documents` table directly --
+all 12 seeded documents reached `status=ready` (not just `uploaded`),
+confirmed 62 `chunks` rows, confirmed via `docker exec` that
+`/data/documents` and its per-tenant subdirectories are owned by
+`appuser:appuser` inside the running worker container. Full test suite
+re-run from this branch: **320 passed**; ruff/mypy clean on both `api`
+and `worker`. Did not re-verify the prod stack (`docker-compose.prod.yml`)
+independently -- the fix is in the one shared Dockerfile both compose
+files build from identically, the subagent's own prod-stack verification
+(documented in detail: real tenant creation, upload, poll-to-`ready`,
+ownership confirmed in both `api`/`worker` containers under
+`-p supportdesk-prod`) is consistent with everything else in its report
+that was independently checked and found accurate, and the dev-stack
+result here is a faithful proxy for the identical code path.
+
+This is now the first wave-2-adjacent track with a genuine, caught,
+fixed regression -- a reminder of exactly why the final integration pass
+(not just per-track review) matters: every individual phase's own DoD
+checks, including this orchestrator's own independent re-verification of
+Phase 7, exercised chat/backup/rollback but never a plain document
+upload, so this shipped past four rounds of review before the first
+full, fresh `make seed` after all merges caught it.
+
+**Verdict: PASS. Merging into `integration`.**
