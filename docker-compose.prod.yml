@@ -1,0 +1,345 @@
+# Production Compose stack. See docs/DEPLOY.md's topology diagram and
+# docs/DECISIONS.md P7-002 ("only Caddy publishes a host port").
+#
+# Images: `${GHCR_NAMESPACE}/<service>:${IMAGE_TAG}` -- a real deploy
+# sets IMAGE_TAG to a released `vX.Y.Z` tag that `deploy.sh` already
+# pulled from ghcr.io (see .github/workflows/release.yml); local-mode
+# testing (docs/DEPLOY.md "Local mode") builds the same Dockerfiles
+# directly (`docker build ...`) and tags them to match IMAGE_TAG=local,
+# so `docker compose -f docker-compose.prod.yml up -d` (no `--build` --
+# see the prompt's own "docker compose build does not reliably work in
+# this sandbox") finds them already present and never tries to pull.
+#
+# Migrations: `migrate` runs `alembic upgrade head` exactly once and
+# exits; `api`/`worker` set MIGRATE_ON_START=false (see
+# api/docker-entrypoint.sh) and depend on it completing successfully --
+# never re-run migrations from a rolling restart or a crashed container
+# restarting.
+
+x-resource-defaults: &resource-defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  postgres:
+    <<: *resource-defaults
+    image: mirror.gcr.io/pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set a real password in .env.prod}
+      POSTGRES_DB: ${POSTGRES_DB:-supportdesk}
+      # Wave 3 (W3A-002): infra/postgres/init.sql now actually reads these
+      # to set supportdesk_owner/supportdesk_app's real Postgres role
+      # passwords -- previously hardcoded regardless of these vars (see
+      # docs/DECISIONS.md's "Open risk" entry and W3A-002). Required here
+      # with the same `:?` convention `api`/`worker`/`migrate` below
+      # already use for every other production secret; init.sql itself
+      # also fails fast (a RAISE EXCEPTION that aborts container startup)
+      # if either is unset, as a second, defense-in-depth guard.
+      POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set a real password in .env.prod}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set a real password in .env.prod}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    # No `ports:` -- never published to the host (docs/DECISIONS.md P7-002).
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-supportdesk}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1024M }
+
+  redis:
+    <<: *resource-defaults
+    image: mirror.gcr.io/library/redis:7-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 320M }
+
+  migrate:
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/api:${IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-supportdesk_app}:${POSTGRES_APP_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
+      DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
+    # Bypasses docker-entrypoint.sh's MIGRATE_ON_START gate entirely --
+    # this job's only purpose is to run the migration and exit 0/1.
+    entrypoint: ["alembic"]
+    command: ["upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/api:${IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-supportdesk_app}:${POSTGRES_APP_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
+      DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
+      REDIS_URL: redis://redis:6379/0
+      PLATFORM_ADMIN_TOKEN: ${PLATFORM_ADMIN_TOKEN:?set a real random token in .env.prod}
+      SECRETS_KEY: ${SECRETS_KEY:?set a real Fernet key in .env.prod}
+      ENV: ${ENV:-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["https://localhost"]}
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse:3000}
+      # Phase 7 middleware -- see api/app/middleware/, .env.prod.example.
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      RATE_LIMIT_CHAT_PER_KEY: ${RATE_LIMIT_CHAT_PER_KEY:-30}
+      RATE_LIMIT_CHAT_PER_IP: ${RATE_LIMIT_CHAT_PER_IP:-60}
+      RATE_LIMIT_AUTH_PER_KEY: ${RATE_LIMIT_AUTH_PER_KEY:-20}
+      RATE_LIMIT_AUTH_PER_IP: ${RATE_LIMIT_AUTH_PER_IP:-40}
+      BODY_LIMIT_DEFAULT_BYTES: ${BODY_LIMIT_DEFAULT_BYTES:-1048576}
+      BODY_LIMIT_DOCUMENTS_BYTES: ${BODY_LIMIT_DOCUMENTS_BYTES:-26214400}
+      # Migrations already ran in the one-shot `migrate` job above.
+      MIGRATE_ON_START: "false"
+    volumes:
+      - documents_data:/data/documents
+    # No `ports:` -- Caddy reaches this over the internal network as `api:8000`.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 768M }
+
+  worker:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/worker:${IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-supportdesk_app}:${POSTGRES_APP_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
+      DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:?set a real password in .env.prod}@postgres:5432/${POSTGRES_DB:-supportdesk}
+      REDIS_URL: redis://redis:6379/0
+      SECRETS_KEY: ${SECRETS_KEY:?set a real Fernet key in .env.prod}
+      ENV: ${ENV:-production}
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
+      MIGRATE_ON_START: "false"
+    volumes:
+      - documents_data:/data/documents
+    # No `ports:` -- Celery talks to Redis/Postgres only, never serves HTTP.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits: { cpus: "1.5", memory: 2048M }
+
+  web:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/web:${IMAGE_TAG:-local}
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+        # Empty, not an absolute domain: web and the API are served from
+        # the same origin behind Caddy (docs/DEPLOY.md's topology), so a
+        # relative base URL ("" -> fetch("/v1/...")) works for *any*
+        # domain without rebuilding the image per-deploy -- see
+        # docs/DECISIONS.md P7-008.
+        VITE_API_BASE_URL: ""
+    # No `ports:` -- Caddy reaches this at `web:8080`.
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128M }
+
+  widget:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/widget:${IMAGE_TAG:-local}
+    build:
+      context: ./widget
+      dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    # No `ports:` -- Caddy reaches this at `widget:8080`.
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128M }
+
+  caddy:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/caddy:${IMAGE_TAG:-local}
+    build:
+      context: ./deploy/caddy
+      dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+    ports:
+      # The only published ports in this entire stack.
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3 (QUIC)
+    volumes:
+      - caddy_data:/home/caddy/.local/share
+      - caddy_config:/home/caddy/.config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+      widget:
+        condition: service_started
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+
+  # --- optional `demo` profile: the three mock tenant backends, routed
+  # at /demo-tenants/* by Caddy. `docker compose -f docker-compose.prod.yml
+  # --profile demo up -d`.
+  kapda-co-mock:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/mock-kapda-co:${IMAGE_TAG:-local}
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: kapda-co
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    profiles: ["demo"]
+    environment:
+      MOCK_API_TOKEN: ${KAPDA_CO_MOCK_TOKEN:?set a real random token in .env.prod}
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128M }
+
+  carefirst-clinic-mock:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/mock-carefirst-clinic:${IMAGE_TAG:-local}
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: carefirst-clinic
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    profiles: ["demo"]
+    environment:
+      MOCK_API_TOKEN: ${CAREFIRST_CLINIC_MOCK_TOKEN:?set a real random token in .env.prod}
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128M }
+
+  quicklend-mock:
+    <<: *resource-defaults
+    image: ${GHCR_NAMESPACE:-ghcr.io/gohil-parikshitsinh/supportdesk}/mock-quicklend:${IMAGE_TAG:-local}
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: quicklend
+        GIT_SHA: ${GIT_SHA:-unknown}
+        VERSION: ${IMAGE_TAG:-dev}
+    profiles: ["demo"]
+    environment:
+      MOCK_API_TOKEN: ${QUICKLEND_MOCK_TOKEN:?set a real random token in .env.prod}
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128M }
+
+  # --- optional `tracing` profile: self-hosted Langfuse (Phase 5). Not
+  # published -- it isn't routed by Caddy in this phase (see this PR's
+  # "Open questions / risks"); reach it with an SSH tunnel
+  # (`ssh -L 3300:localhost:3300 deploy@<vps>`, then
+  # http://localhost:3300) until a Caddy route is added for it.
+  langfuse-postgres:
+    <<: *resource-defaults
+    image: mirror.gcr.io/library/postgres:16-alpine
+    profiles: ["tracing"]
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_NEXTAUTH_SECRET:?set a real password in .env.prod}
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512M }
+
+  langfuse:
+    <<: *resource-defaults
+    image: mirror.gcr.io/langfuse/langfuse:2
+    profiles: ["tracing"]
+    environment:
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_NEXTAUTH_SECRET:?set a real password in .env.prod}@langfuse-postgres:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?set a real random value in .env.prod}
+      NEXTAUTH_URL: http://localhost:3300
+      SALT: ${LANGFUSE_SALT:?set a real random value in .env.prod}
+      TELEMETRY_ENABLED: "false"
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1024M }
+
+volumes:
+  postgres_data:
+  documents_data:
+  caddy_data:
+  caddy_config:
+  langfuse_postgres_data:

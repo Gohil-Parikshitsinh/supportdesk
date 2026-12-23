@@ -1,0 +1,22 @@
+# Kapda & Co (D2C clothing) -- see mock-tenants/kapda-co for the backend
+# these action names map to (imported via POST /v1/tools/import).
+tenant: kapda-co
+tone: friendly, concise, Hinglish allowed
+languages: [en, hi]
+actions:
+  get_order: { allowed: true }
+  create_refund:
+    allowed: true
+    max_amount_inr: 2000
+    requires: [order_delivered, within_days: 7]
+  create_exchange:
+    allowed: true
+    requires: [order_delivered]
+escalation:
+  confidence_below: 0.6
+  topics: [legal_threat, chargeback, harassment]
+  on_user_request: true
+retrieval:
+  top_k: 8
+  rerank_top_n: 4
+  require_citation: true

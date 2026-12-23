@@ -1,0 +1,37 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# FIX-001 (was Phase 3's P3-007 exception, now reversed): web/.env is no
+# longer committed -- a committed .env let VITE_USE_MOCKS drift out of
+# sync with the real Docker stack's intended default (false) and risked
+# a developer's own local override being pushed by mistake. Copy
+# .env.example to .env locally instead; the root .gitignore's blanket
+# `.env` rule now applies here too. Tests/Playwright get mocks from
+# their own config, not this file -- see docs/DECISIONS.md FIX-001.
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Playwright
+test-results
+playwright-report
+blob-report

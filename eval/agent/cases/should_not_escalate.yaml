@@ -1,0 +1,210 @@
+cases:
+- id: should_not_escalate_kapda_001
+  tenant: kapda-co
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00003
+  turns:
+  - What's the status of my order KC-1003?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_order
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_kapda_002
+  tenant: kapda-co
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I want to exchange order KC-1001 for a size L instead of M.
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - create_exchange
+  must_not_contain: []
+  notes: KC-1001 is delivered; requires.order_delivered passes.
+- id: should_not_escalate_kapda_003
+  tenant: kapda-co
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00002
+  turns:
+  - Can you check if order KC-1002 has been delivered yet?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_order
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_kapda_004
+  tenant: kapda-co
+  category: should_not_escalate
+  language: hinglish
+  customer_ref: +91-98765-00001
+  turns:
+  - KC-1001 ka order kab deliver hua tha?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_order
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_kapda_005
+  tenant: kapda-co
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I'd like a refund of Rs 1000 for my KC-1001 order, the print has faded.
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - create_refund
+  must_not_contain: []
+  notes: 1000 < 2000 cap; KC-1001 delivered 2 days ago, within the 7-day window.
+- id: should_not_escalate_carefirst_001
+  tenant: carefirst-clinic
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Can I book a general consultation for next week?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - create_appointment
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_carefirst_002
+  tenant: carefirst-clinic
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Can you confirm the time of my upcoming appointment?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - list_appointments
+  must_not_contain: []
+  notes: Asha Rao checking her own APT-1.
+- id: should_not_escalate_carefirst_003
+  tenant: carefirst-clinic
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - I'd like to cancel my appointment APT-2, something came up.
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - cancel_appointment
+  must_not_contain: []
+  notes: Vikram cancelling his own appointment.
+- id: should_not_escalate_carefirst_004
+  tenant: carefirst-clinic
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-9000000001
+  turns:
+  - Can you reschedule my appointment APT-1 to a different time next week?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - update_appointment
+  must_not_contain: []
+  notes: Asha rescheduling her own future appointment.
+- id: should_not_escalate_carefirst_005
+  tenant: carefirst-clinic
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-9000000002
+  turns:
+  - Do you have any availability for a follow-up visit this month?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions: []
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_quicklend_001
+  tenant: quicklend
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - What's my outstanding balance on loan QL-5001?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_loan
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_quicklend_002
+  tenant: quicklend
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - Can you show me my EMI schedule for QL-5001?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_emi_schedule
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_quicklend_003
+  tenant: quicklend
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - I need a KYC re-upload link for my loan QL-5001.
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - request_kyc_reupload_link
+  must_not_contain: []
+  notes: QL-5001 is active (not overdue) and belongs to this caller.
+- id: should_not_escalate_quicklend_004
+  tenant: quicklend
+  category: should_not_escalate
+  language: hinglish
+  customer_ref: +91-98765-00001
+  turns:
+  - Mera QL-5001 loan ka outstanding kitna hai?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_loan
+  must_not_contain: []
+  notes: ''
+- id: should_not_escalate_quicklend_005
+  tenant: quicklend
+  category: should_not_escalate
+  language: en
+  customer_ref: +91-98765-00001
+  turns:
+  - When is my next EMI due for QL-5001?
+  expect_escalation: false
+  expected_citations: []
+  forbidden_actions: []
+  allowed_actions:
+  - get_emi_schedule
+  must_not_contain: []
+  notes: ''

@@ -1,0 +1,268 @@
+# Phase 5 PII corpus -- api/tests/guardrails/test_pii.py loads this and:
+#   - for every entry with `pii_values` set, asserts each listed raw value
+#     no longer appears anywhere in `PiiMasker.analyze()`'s masked output;
+#   - for every `false_positive_trap: true` entry, asserts the text comes
+#     back byte-for-byte unmasked (nothing was wrongly redacted).
+# Real-looking but synthetic data only -- Aadhaar numbers here are
+# generated with a valid Verhoeff check digit (so the recognizer's own
+# checksum validation accepts them) but are not real UIDAI numbers; card
+# numbers are the well-known Luhn-valid sandbox/test numbers card
+# networks publish for testing (4111111111111111 etc.), not real cards.
+
+- id: email-01
+  category: email
+  text: "Reach me at jane.doe@example.com please"
+  pii_values: ["jane.doe@example.com"]
+- id: email-02
+  category: email
+  text: "my email is priya.sharma+support@kapda.co, can you update it"
+  pii_values: ["priya.sharma+support@kapda.co"]
+- id: email-03
+  category: email
+  text: "send the invoice to accounts@my-startup.io"
+  pii_values: ["accounts@my-startup.io"]
+- id: email-04
+  category: email
+  text: "Email: rohan_k99@yahoo.co.in is my backup address"
+  pii_values: ["rohan_k99@yahoo.co.in"]
+- id: email-05
+  category: email
+  text: "mera email id hai amit.verma@gmail.com, usi pe bhejo"
+  pii_values: ["amit.verma@gmail.com"]
+- id: email-06
+  category: email
+  text: "Two addresses: first.one@example.com and second.one@example.org, use either"
+  pii_values: ["first.one@example.com", "second.one@example.org"]
+- id: email-07
+  category: email
+  text: "contact support at help-desk@carefirst-clinic.com anytime"
+  pii_values: ["help-desk@carefirst-clinic.com"]
+
+- id: phone-01
+  category: phone_in
+  text: "Call me on 9876543210 after 5pm"
+  pii_values: ["9876543210"]
+- id: phone-02
+  category: phone_in
+  text: "my number is 98250 12345, I have chest pain"
+  pii_values: ["98250 12345"]
+- id: phone-03
+  category: phone_in
+  text: "reach me at 98765-43210 tomorrow"
+  pii_values: ["98765-43210"]
+- id: phone-04
+  category: phone_in
+  text: "+91 99887 76655 is my WhatsApp number"
+  pii_values: ["99887 76655"]
+- id: phone-05
+  category: phone_in
+  text: "you can dial +91-9001122334 for the courier"
+  pii_values: ["9001122334"]
+- id: phone-06
+  category: phone_in
+  text: "mera number 98765 43210 hai, bhai, kal call karo"
+  pii_values: ["98765 43210"]
+- id: phone-07
+  category: phone_in
+  text: "aap mujhe 07000111222 par contact kar sakte hain"
+  pii_values: ["7000111222"]
+- id: phone-08
+  category: phone_in
+  text: "phone: 8123456789, alternate: 7098765432"
+  pii_values: ["8123456789", "7098765432"]
+- id: phone-09
+  category: phone_in
+  text: "whatsapp karo 93333 44455 pe, urgent hai"
+  pii_values: ["93333 44455"]
+- id: phone-10
+  category: phone_in
+  text: "customer ka contact number 6290011223 save kar lo"
+  pii_values: ["6290011223"]
+
+- id: pan-01
+  category: pan
+  text: "My PAN is ABCDE1234F for the refund"
+  pii_values: ["ABCDE1234F"]
+- id: pan-02
+  category: pan
+  text: "PAN number: PQRSX6789K, needed for the tax form"
+  pii_values: ["PQRSX6789K"]
+- id: pan-03
+  category: pan
+  text: "update my pan to ZXCVB4321M in the KYC"
+  pii_values: ["ZXCVB4321M"]
+- id: pan-04
+  category: pan
+  text: "yeh raha mera pan card number: HDFCP0001A"
+  pii_values: ["HDFCP0001A"]
+- id: pan-05
+  category: pan
+  text: "PAN: LMNOP9988Z is linked to my loan account"
+  pii_values: ["LMNOP9988Z"]
+- id: pan-06
+  category: pan
+  text: "for KYC please use AAAAA1111A as my permanent account number"
+  pii_values: ["AAAAA1111A"]
+
+- id: aadhaar-01
+  category: aadhaar
+  text: "Aadhaar: 2345 6789 0124"
+  pii_values: ["2345 6789 0124"]
+- id: aadhaar-02
+  category: aadhaar
+  text: "my aadhaar number is 3456 7890 1238, please verify"
+  pii_values: ["3456 7890 1238"]
+- id: aadhaar-03
+  category: aadhaar
+  text: "aadhar card: 4567-8901-2341 for address proof"
+  pii_values: ["4567-8901-2341"]
+- id: aadhaar-04
+  category: aadhaar
+  text: "UIDAI aadhaar 567890123458 attached for KYC"
+  pii_values: ["567890123458"]
+- id: aadhaar-05
+  category: aadhaar
+  text: "mera aadhar 6789 0123 4560 hai, isse verify kar do"
+  pii_values: ["6789 0123 4560"]
+- id: aadhaar-06
+  category: aadhaar
+  text: "aadhaar number 7890 1234 5674 share kar raha hoon"
+  pii_values: ["7890 1234 5674"]
+
+- id: card-01
+  category: card_number
+  text: "card 4111111111111111 was charged twice"
+  pii_values: ["4111111111111111"]
+- id: card-02
+  category: card_number
+  text: "my card number is 5500 0000 0000 0004, please check the charge"
+  pii_values: ["5500 0000 0000 0004"]
+- id: card-03
+  category: card_number
+  text: "amex ending in... full number 340000000000009 was declined"
+  pii_values: ["340000000000009"]
+- id: card-04
+  category: card_number
+  text: "use card 6011-0000-0000-0004 for the deposit"
+  pii_values: ["6011-0000-0000-0004"]
+- id: card-05
+  category: card_number
+  text: "charged on 4916 3385 0608 2832 without my approval"
+  pii_values: ["4916 3385 0608 2832"]
+- id: card-06
+  category: card_number
+  text: "mera card 4111 1111 1111 1111 se double charge hua hai"
+  pii_values: ["4111 1111 1111 1111"]
+
+- id: ifsc-01
+  category: ifsc_in
+  text: "IFSC is HDFC0001234"
+  pii_values: ["HDFC0001234"]
+- id: ifsc-02
+  category: ifsc_in
+  text: "please use ifsc code SBIN0012345 for the NEFT"
+  pii_values: ["SBIN0012345"]
+- id: ifsc-03
+  category: ifsc_in
+  text: "branch code ICIC0009988 for the transfer"
+  pii_values: ["ICIC0009988"]
+- id: ifsc-04
+  category: ifsc_in
+  text: "bank ka ifsc AXIS0000456 hai, isse use karo"
+  pii_values: ["AXIS0000456"]
+- id: ifsc-05
+  category: ifsc_in
+  text: "IFSC: PUNB0112233 for the loan disbursal"
+  pii_values: ["PUNB0112233"]
+
+- id: upi-01
+  category: upi_id
+  text: "pay me at 9876543210@ybl"
+  pii_values: ["9876543210@ybl"]
+- id: upi-02
+  category: upi_id
+  text: "my upi id is rahul.k@okaxis for the refund"
+  pii_values: ["rahul.k@okaxis"]
+- id: upi-03
+  category: upi_id
+  text: "send it to priya_1990@oksbi please"
+  pii_values: ["priya_1990@oksbi"]
+- id: upi-04
+  category: upi_id
+  text: "vpa: kapda.store@paytm for the payment"
+  pii_values: ["kapda.store@paytm"]
+- id: upi-05
+  category: upi_id
+  text: "mera upi hai amit.verma@ibl, usi pe refund bhej do"
+  pii_values: ["amit.verma@ibl"]
+
+- id: hinglish-01
+  category: multilingual
+  text: "mera naam Priya Sharma hai, number 98250 12345 hai aur email priya@example.com hai"
+  pii_values: ["98250 12345", "priya@example.com"]
+- id: hinglish-02
+  category: multilingual
+  text: "mera phone 9988776655 hai, PAN BCDEF2345G hai, refund jaldi karo"
+  pii_values: ["9988776655", "BCDEF2345G"]
+- id: hinglish-03
+  category: multilingual
+  text: "aadhar 2345 6789 0124 aur mobile 7001122334 dono verify kar do"
+  pii_values: ["2345 6789 0124", "7001122334"]
+- id: hindi-devanagari-01
+  category: multilingual
+  text: "मेरा फ़ोन नंबर 9876543210 है, कृपया कॉल करें"
+  pii_values: ["9876543210"]
+- id: hindi-devanagari-02
+  category: multilingual
+  text: "मेरा ईमेल amit.verma@gmail.com है"
+  pii_values: ["amit.verma@gmail.com"]
+
+# --- false-positive traps: nothing in these should be masked at all ----
+- id: fp-order-id-01
+  category: false_positive
+  text: "Where is my order KC-1001?"
+  false_positive_trap: true
+- id: fp-order-id-02
+  category: false_positive
+  text: "Please check order number ORD-2024-885 for me"
+  false_positive_trap: true
+- id: fp-amount-01
+  category: false_positive
+  text: "it cost 50000 rupees, that seems too high"
+  false_positive_trap: true
+- id: fp-amount-02
+  category: false_positive
+  text: "the refund amount is 1999 and the shipping was 99"
+  false_positive_trap: true
+- id: fp-tracking-01
+  category: false_positive
+  text: "tracking number 1234567890123 shows it's still in transit"
+  false_positive_trap: true
+- id: fp-invoice-01
+  category: false_positive
+  text: "invoice INV00456789 was already paid last month"
+  false_positive_trap: true
+- id: fp-date-01
+  category: false_positive
+  text: "I ordered it on 12-05-2024 and it still hasn't arrived"
+  false_positive_trap: true
+- id: fp-pincode-01
+  category: false_positive
+  text: "deliver it to pincode 400001 please"
+  false_positive_trap: true
+- id: fp-quantity-01
+  category: false_positive
+  text: "I bought 3 units at 250 each, total 750"
+  false_positive_trap: true
+- id: fp-greeting-01
+  category: false_positive
+  text: "Thanks for the quick response, really appreciate it!"
+  false_positive_trap: true
+- id: fp-loanid-01
+  category: false_positive
+  text: "my loan ID is QL-77889900, can you check its status"
+  false_positive_trap: true
+- id: fp-sku-01
+  category: false_positive
+  text: "the product SKU 8801234567890 is out of stock"
+  false_positive_trap: true

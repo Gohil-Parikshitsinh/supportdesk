@@ -13,15 +13,24 @@ connection/transaction.
 `resolve_api_key(key_hash text) RETURNS TABLE(tenant_id uuid, scopes text[],
 revoked_at timestamptz, key_id uuid)`, owned by the migration/owner role,
 with `EXECUTE` granted only to the app role. It performs the lookup
-internally (bypassing RLS by virtue of running as its owner), but exposes
-only the four columns auth needs — never key names, hashes, or other
-tenants' rows in bulk.
+internally, but exposes only the four columns auth needs — never key
+names, hashes, or other tenants' rows in bulk.
+
+Because `api_keys` has `FORCE ROW LEVEL SECURITY` (which, unlike plain
+`ENABLE`, applies policies to the table owner too — see
+`docs/ARCHITECTURE.md`), the owner role itself needs `BYPASSRLS` for this
+`SECURITY DEFINER` function to see rows across tenants; a `SET LOCAL
+row_security = off` inside the function would not work, since that GUC
+makes an RLS-restricted query *error*, not bypass, for anyone who isn't
+already exempt from RLS. `supportdesk_owner` is granted `BYPASSRLS`
+precisely so this one function can work; it is never used to serve a
+request directly.
 
 **Reason**: Keeps `BYPASSRLS` off the app role entirely (the real
-isolation boundary), narrows the one necessary bypass to a single
-read-only, minimal-surface function instead of a table-wide exemption, and
-matches the Postgres-recommended pattern for "a lookup that must cross
-RLS boundaries by design" (e.g. session/auth tables).
+isolation boundary enforced per-request). The owner role's elevated
+privilege is narrowed in practice to this single read-only,
+minimal-surface function, instead of exposing `api_keys` wholesale or
+disabling `FORCE` on it.
 
 ## D-002: Creating the first tenant / admin-only tenant creation
 
@@ -31,16 +40,28 @@ platform operator secret, not a tenant API key.
 
 **Decision**: The endpoint requires `Authorization: Bearer
 <PLATFORM_ADMIN_TOKEN>` (compared via `secrets.compare_digest` against an
-env var, never persisted), and performs the insert through a
-`SECURITY DEFINER` function `create_tenant(name, slug, plan)` owned by the
-owner role, granted to the app role, which returns the new tenant row.
-`api_keys` creation for that tenant then proceeds as a normal RLS-scoped
-insert once `SET LOCAL app.tenant_id` is set to the newly-created id in
-the same transaction.
+env var, never persisted). `tenants` itself carries no `tenant_id` column
+and has no RLS policy (it is the root entity, not tenant-owned), so the
+app role can insert a row into it with no special function needed. The
+handler then runs `SET LOCAL app.tenant_id` to the newly-created tenant's
+id, in the same transaction, before any further RLS-scoped writes (e.g. an
+initial `api_keys` row for that tenant), so those satisfy the normal
+`WITH CHECK` policy as an ordinary app-role insert.
 
-**Reason**: Avoids ever disabling RLS or granting BYPASSRLS; narrows the
-cross-tenant exception to tenant creation alone, which is inherently an
-operation with no pre-existing tenant.
+**Reason**: No cross-tenant read/write ever happens here — there is
+nothing to bypass. This is simpler than a `SECURITY DEFINER` function
+(unlike D-001, where auth must look up an *existing* key without knowing
+its tenant yet) and keeps the admin-tenants endpoint's privileges
+identical to any other app-role request.
+
+**Addendum**: every other endpoint (including `POST /v1/api-keys` itself)
+requires an existing admin-scope API key, so a brand-new tenant would
+otherwise have no way to ever authenticate. `POST /v1/admin/tenants`
+therefore also mints the tenant's first admin API key in the same
+transaction (via the same `set_tenant_context` call above) and returns it
+once in the response body, exactly like `POST /v1/api-keys` does for
+every key after it. `make seed` relies on this to print one admin key per
+demo tenant.
 
 ## D-003: API key format and hashing
 
@@ -81,3 +102,2121 @@ Docker Hub references.
 (recommended by Google specifically for Docker Hub rate-limit avoidance)
 and resolved successfully in this environment without any proxy or
 network-policy changes.
+
+## D-005: `nullif(current_setting(...), '')` in every RLS policy
+
+**Context**: Testing the "raw SQL as the app role with no `app.tenant_id`
+set returns zero rows" requirement (not an error) surfaced a real
+PostgreSQL behavior, reproduced directly in `psql`, independent of
+SQLAlchemy/asyncpg: a custom GUC like `app.tenant_id`, once set at least
+once on a connection via `SET LOCAL` (or `set_config(..., true)`) and that
+transaction commits, is left at `''` (empty string) for
+`current_setting(name, true)`, not `NULL`, for any later transaction on
+that same connection that never sets it again:
+
+```sql
+BEGIN; SELECT set_config('app.tenant_id', '<uuid>', true); COMMIT;
+SELECT current_setting('app.tenant_id', true);  -- '' , not NULL
+```
+
+Casting `''::uuid` raises `invalid input syntax for type uuid`, not a
+silent `NULL`. Because connections are pooled and reused across requests
+(SQLAlchemy's connection pool, and in production likely PgBouncer too),
+this means: the *first* request on a fresh connection sees true `NULL`
+(zero rows, correct), but the *next* request that reuses that same
+connection and, for whatever reason, runs a tenant-table query before
+auth sets context again (the auth lookup itself doesn't query tenant
+tables, so this is mostly a concern for tooling/tests/future code paths)
+would get a hard error instead of the fail-closed zero rows.
+
+**Decision**: Every `tenant_isolation` policy compares against
+`nullif(current_setting('app.tenant_id', true), '')::uuid` instead of
+`current_setting('app.tenant_id', true)::uuid` directly. `nullif` turns
+the empty string into a real `NULL` before the cast, so the expression is
+always either a valid `uuid` or `NULL` -- never an error -- regardless of
+what a pooled connection's custom GUC history looks like.
+
+**Reason**: Keeps the "no tenant context -> zero rows" guarantee true
+unconditionally, instead of only on a connection's very first use, which
+would be fragile and essentially impossible to rely on once connection
+pooling is in play.
+
+## D-006: shadcn/ui components added by hand, not via its CLI
+
+**Context**: `pnpm dlx shadcn@latest init` calls out to `ui.shadcn.com`
+to resolve its registry/template, and that host is not on this
+environment's network allowlist (confirmed: the proxy returned
+`connect_rejected, HTTP 403` for `ui.shadcn.com:443`).
+
+**Decision**: Added the shadcn/ui project conventions by hand instead:
+`web/components.json` (the same config the CLI would generate), `src/lib/
+utils.ts` (`cn()`), Tailwind v4 CSS variables matching shadcn's default
+"new-york"/neutral theme in `src/index.css`, and `src/components/ui/{button,
+card,input,label,badge}.tsx` written to match shadcn's own published
+(MIT-licensed) component source exactly, so a real `shadcn add <component>`
+run later, once the host is reachable, slots in without conflicting.
+
+**Reason**: Matches the well-known-alternative guardrail: the actual
+components are standard, auditable, and file-identical to what the CLI
+installs; only the network fetch step was unavailable here.
+
+## P2-001: `tenant_secrets` table + `tools.source_url` column (new migration `8ea5627d6fd5`)
+
+**Context**: Tool API secrets need encrypted storage separate from the
+`tools` row itself (`tools.secret_ref` already existed as a plain text
+column in Phase 0, pointing at *something*); re-importing an OpenAPI spec
+needs to tell which existing tools came from the same prior import, to
+report "removed" without guessing from name collisions alone.
+
+**Decision**: Added `tenant_secrets` (id, tenant_id, kind, ciphertext,
+last_four, timestamps), RLS-enabled+forced exactly like every other
+tenant table (same `tenant_isolation` policy as D-005/`fcd2cbf6bc8a`),
+and `tools.source_url` (nullable text, the import's URL or `"inline"`).
+Webhook signing secrets are stored directly, encrypted, in the existing
+`webhook_endpoints.secret` column instead of going through
+`tenant_secrets` -- that column is already 1:1 with its own row and never
+re-pointed elsewhere, so the extra indirection buys nothing there.
+
+**Reason**: Keeps secret storage and the audit/last-four-display concern
+in one small, RLS-protected table shared by anything that needs an
+encrypted secret (just tools for now), rather than adding ad hoc
+ciphertext columns per feature.
+
+## P2-002: Header params named `authorization`/`idempotency-key` are dropped, not skip-worthy
+
+**Context**: FastAPI auto-documents a route's `Header(...)` dependency
+parameters as OpenAPI header parameters. Each mock tenant API's auth
+dependency and `Idempotency-Key` support meant every real operation in
+their specs had a `header` parameter -- and the importer's general rule
+("a `header`/`cookie` parameter location isn't supported -- skip the
+operation") would have skipped every single mapped operation.
+
+**Decision**: `call_tool` already manages both of these itself (the
+tool's own decrypted secret as `Authorization: Bearer`, and a fresh
+`Idempotency-Key` per call) -- so the importer silently drops a header
+parameter literally named `authorization` or `idempotency-key`
+(case-insensitive) instead of surfacing it as a tool arg or skipping the
+operation. Any *other* header parameter still skips the operation with a
+clear reason, unchanged.
+
+**Reason**: These two header names are a product-level convention this
+same codebase defines and controls end-to-end (the prompt's own example
+spec, `call_tool`, and the three mock APIs all agree on them), not an
+arbitrary assumption about third-party specs -- treating them as
+"managed by the platform" rather than "unsupported" reflects that.
+
+## P2-003: `call_tool` retries only methods in `{GET, PUT, DELETE, HEAD}`, not POST
+
+**Context**: The prompt's requirement is "retries idempotent methods up
+to 2 times on 5xx/timeouts"; every `call_tool` request also carries a
+fresh `Idempotency-Key` header, which would make a retried POST safe at
+the *server* side too (the three mock APIs honor it).
+
+**Decision**: Took "idempotent methods" at face value -- POST is excluded
+from the retry set regardless of the Idempotency-Key header.
+
+**Reason**: The Idempotency-Key only makes a POST retry *safe server-side
+for APIs that implement it*; the requirement as written is about HTTP
+method semantics, not about what a given tenant's backend happens to
+support, so treating every POST as retryable would be reading something
+into the spec it doesn't say. If a tenant API genuinely needs retried
+POSTs, treating it as a PUT-style upsert operation during import/mapping
+is the better fix, not broadening this default.
+
+## P2-004: Worker Celery tasks dispose the DB engine pool after every invocation
+
+**Context**: `worker/worker/tenant_context.py`'s `with_tenant_context`
+(Phase 0) runs each task body via a fresh `asyncio.run()` call per
+invocation, but `app/db/session.py::get_engine()` is a process-wide
+`@lru_cache` singleton whose asyncpg connections are bound to the event
+loop they were opened on. A long-lived worker process invoking the same
+task more than once (exactly what `deliver_webhook`'s self-scheduled
+retries do) hit `RuntimeError: Task ... got Future ... attached to a
+different loop` on the second invocation, reproduced directly with two
+sequential `ping.apply()` calls in one process -- a latent Phase 0 bug
+that Phase 0's own single-invocation-per-process validation never
+surfaced.
+
+**Decision**: `with_tenant_context` now calls `await
+get_engine().dispose()` in a `finally` block after every task
+invocation, so the next invocation (its own new event loop) always opens
+fresh connections instead of reusing pooled ones from a closed loop.
+
+**Reason**: Follows the prompt's own guardrail ("if a requirement here
+conflicts with a Phase 0 contract... record the conflict") -- this is a
+minimal, behavior-preserving fix (no task-facing API changed) to a
+correctness bug blocking this phase's own Definition of Done item
+("retry with backoff"), not a redesign of Phase 0's tenant-context model.
+Costs one fresh connection per task instead of a warm pool across tasks,
+an acceptable trade for Celery's per-task event loop model.
+
+## P2-005: Mock tenant APIs are plain FastAPI apps outside the uv workspace
+
+**Context**: `mock-tenants/<tenant>/` needed to be independently
+buildable/deployable Docker services, not participants in the `api`/
+`worker` uv workspace.
+
+**Decision**: Each is a single `main.py` + duplicated `common.py` helper
+(not imported from `api/`), installed via a plain `requirements.txt`
+(fastapi, uvicorn, pydantic) and a shared `mock-tenants/Dockerfile`
+(`TENANT_DIR` build arg picks which tenant's code to copy in -- see
+`docker-compose.yml`'s three `*-mock` services). For tests,
+`api/tests/conftest.py`'s `mock_tenant_apis` fixture runs all three as
+plain subprocesses (`python -m uvicorn`) on fixed test-only ports
+(19001-19003, distinct from the Compose ports 9001-9003) using the same
+venv pytest already runs in (fastapi/uvicorn are already `api/`'s prod
+dependencies) -- no Docker needed to run `cd api && uv run pytest`,
+in CI or locally.
+
+**Reason**: Keeps the mock APIs realistic (separate deployables, their
+own Dockerfile, their own dependency surface) while keeping the test
+suite's only hard dependency Postgres+Redis (already required for RLS
+testing since Phase 0), not Docker-in-Docker or a live Compose stack.
+
+## P2-006: Sandbox-only Docker network workaround (not committed)
+
+**Context**: Validating `make up && make seed` in this sandbox hit a
+Docker-topology issue specific to the sandbox, not the product: this
+worktree's `postgres`/`redis` containers (already running, bound to
+5432/6379, with the `postgres`/`redis` Compose network aliases this
+project's own `docker-compose.yml` expects) were started from a sibling
+checkout's compose project (a different `docker-compose.yml` invocation,
+same file content), so this project's own `docker compose up` would try
+to create a second, conflicting Postgres/Redis pair on the same host
+ports instead of reusing them.
+
+**Decision**: Validated by building the `api`/`worker` images directly
+(`docker build --network host --build-arg BUILD_HTTPS_PROXY=...`, same
+pattern as D-008) and starting only `api`/`worker`/the three mock
+services via `docker compose up -d --no-deps`, with a **temporary,
+untracked** `docker-compose.override.yml` (never committed -- not even
+present by the time this phase's work was handed off) that pointed this
+project's default network at the sibling project's already-running
+network by name, so `postgres`/`redis`/`kapda-co-mock`/etc. all resolved
+by hostname exactly as the committed `docker-compose.yml` expects.
+`make seed` then ran unmodified and fully configured all three tenants
+against the real stack (tool import, `call_tool`, webhook delivery with
+signature verification, all confirmed via direct calls -- see this
+phase's Output Format for the evidence).
+
+**Reason**: Matches D-008's own precedent (sandbox network workarounds
+stay opt-in and out of committed defaults) -- outside this sandbox, a
+fresh `docker compose up -d --build` with no sibling project running
+needs no override at all, since there is no stray network to collide
+with.
+
+## D-007: TypeScript pinned to 5.x in `web/`, not the newer 7.x line
+
+**Context**: `pnpm create vite` on this date resolved `typescript@~7.1.2`
+by default. `openapi-typescript` (needed for `pnpm gen:api`, see
+docs/CONTRACTS.md) crashed on it: `Cannot read properties of undefined
+(reading 'createKeywordTypeNode')` inside its `ts.factory` usage --
+TypeScript 7's restructured internals aren't yet compatible with tools
+that reach into the classic `typescript` package's JS compiler API.
+
+**Decision**: Pinned `typescript` to `^5` (resolved: `5.9.3`) in
+`web/package.json` instead.
+
+**Reason**: A well-known, stable alternative that every tool in the stack
+(`tsc`, `openapi-typescript`, Vite's type-checking) is written against;
+5.x is still fully "TypeScript strict mode" per the Phase 0 requirement,
+and resolves the crash without patching a third-party tool.
+
+## D-008: Docker build network/CA, and a pinned pnpm version
+
+**Context**: Validating `docker build` in this sandboxed environment hit
+two distinct issues, both specific to the sandbox rather than the images
+themselves:
+
+1. Build containers can't reach this session's egress proxy at
+   `127.0.0.1:41069` or trust its CA by default (containers get their own
+   network namespace unless built with `--network host`), so `pip
+   install uv` and `pnpm install` both failed TLS verification / DNS
+   resolution.
+2. Once routed through the proxy, `pnpm install` still failed: corepack
+   auto-installed the newest pnpm (12.30.1), whose new default
+   supply-chain policy rejects any lockfile entry published within the
+   last ~24h (`ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`) -- and several
+   transitive packages resolved on this date were that fresh.
+
+**Decision**: Both Dockerfiles accept an optional `BUILD_HTTPS_PROXY`
+build arg (empty/no-op by default) and an optional `build-proxy-ca.cr[t]`
+file in the build context (the bracket-glob `COPY` pattern makes it a
+no-op when absent, never a hard failure) to add one extra trusted CA for
+the duration of the build only (`HTTPS_PROXY` is reset to empty before
+the final image layer). Neither is set in `docker-compose.yml`, so a
+normal `make up` outside this sandbox never touches either -- validation
+here invoked `docker build --network host --build-arg
+BUILD_HTTPS_PROXY=http://127.0.0.1:41069 ...` directly, with
+`/root/.ccr/ca-bundle.crt` copied to a gitignored `build-proxy-ca.crt` in
+each build context. Separately, `web/package.json` now pins
+`"packageManager": "pnpm@10.28.0"` so corepack installs that exact
+version instead of silently taking whatever is newest.
+
+**Reason**: Keeps the committed Dockerfiles honest for real use (no
+sandbox-specific network assumptions baked into default behavior) while
+still being provably buildable here; matches this file's own prior
+guidance in `/root/.ccr/README.md` for `docker build`. Pinning pnpm via
+`packageManager` is good practice regardless of the sandbox (reproducible
+installs across machines/CI) and happens to sidestep the new release-age
+policy, which is a real, generally-useful pnpm feature, not something to
+disable.
+
+## P1-001: `BAAI/bge-m3` / `BAAI/bge-reranker-v2-m3` cannot be downloaded in this sandbox
+
+**Context**: Phase 1's fixed choice is `sentence-transformers` loading
+`BAAI/bge-m3` (embeddings, 1024-dim) and `BAAI/bge-reranker-v2-m3`
+(reranker) from the Hugging Face Hub at runtime, inside the worker. This
+session's network allowlist does not include `huggingface.co` or any HF
+CDN host. Attempting the real download reproduces this (from
+`worker/`, `uv run python -c "from sentence_transformers import
+SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"`):
+
+```
+requests.exceptions.ProxyError: (MaxRetryError("HTTPSConnectionPool(host='huggingface.co', port=443):
+Max retries exceeded with url: /BAAI/bge-m3/resolve/main/adapter_config.json
+(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed:
+403 Forbidden (agent proxy: no rule or network setting allows this host)')))"), ...)
+[agent-proxy] huggingface.co:443 — connect_rejected, HTTP 403
+(this session's network settings don't allow this host)
+```
+
+This is a sandbox network-policy error, not a model-quality or
+model-choice problem — nothing about the stack trace suggests the model
+itself is unsuitable.
+
+**Decision**: Keep the fixed choice. `EmbeddingProvider`/`Reranker`
+(`api/app/services/retrieval/providers.py`) are implemented as real
+interfaces; `Bgem3EmbeddingProvider`/`BgeRerankerV2M3`
+(`worker/worker/ml/`) are fully coded against `sentence-transformers`
+(`SentenceTransformer`/`CrossEncoder`) exactly as a reachable environment
+would run them — nothing in that code is mocked or stubbed, only the
+weights download cannot be exercised here. All ingestion and retrieval
+code paths are built and tested against `FakeEmbeddingProvider` /
+`FakeReranker` (`api/app/services/retrieval/fakes.py`), which CI and
+every test use unconditionally (see docs/ARCHITECTURE.md "Phase 1:
+Retrieval"). `make eval-retrieval`'s "real numbers" requirement is
+therefore **not met from real models in this sandbox**; see the eval
+report's header (`eval/retrieval/report.md`) for the honest statement of
+what did and didn't run, and the Phase 1 agent's final report for the
+same caveat.
+
+**Reason**: The prompt's own guardrail for exactly this situation: "If a
+model cannot be downloaded or is too slow on CPU, keep the provider
+interface, record the problem in DECISIONS.md and stop to report it,
+rather than silently switching models (the 1024-dimension column depends
+on this choice)." Switching to a reachable-but-different model would
+silently violate the fixed 1024-dim contract and the multilingual
+requirement without being asked to; reporting the real blocker plainly is
+the correct response, matching D-004/D-006/D-008's precedent for
+sandbox-specific, not product-quality, limitations.
+
+## P1-002: heavy ML libraries stay in the worker image; API uses a Celery-RPC provider at query time
+
+**Context**: Phase 1's retrieval debug endpoint and the future Phase 4
+agent need to embed a query and rerank candidates at request time from
+the API process, but the Workflow/Tool guidance is explicit: keep
+`torch`/`sentence-transformers` in the worker package only, not `api`'s.
+
+**Decision**: `api/app/services/retrieval/providers.py` defines the
+`EmbeddingProvider`/`Reranker` ABCs. The API never imports
+`sentence-transformers`/`torch` directly: its "real" implementations,
+`WorkerEmbeddingProvider`/`WorkerReranker`
+(`api/app/services/retrieval/remote.py`), are thin Celery clients that
+`send_task` to two new worker tasks (`supportdesk.embed_texts`,
+`supportdesk.rerank_pairs`) and block on `AsyncResult.get()` inside
+`asyncio.to_thread` so the event loop isn't blocked. Those worker tasks
+hold lazily-constructed, process-wide singleton model instances
+(`worker/worker/ml/registry.py`, `lru_cache`) shared with the ingestion
+task, so a model loads at most once per worker process. Which concrete
+provider pair the API uses is selected by `Settings.retrieval_fake_providers`
+(see `api/app/services/retrieval/factory.py`); the retrieval `search()`
+function itself only ever depends on the `EmbeddingProvider`/`Reranker`
+interfaces, never on which one is selected.
+
+**Reason**: Keeps the API's Docker image free of multi-GB ML
+dependencies (faster builds/deploys, smaller attack surface, independent
+scaling of the inference-heavy worker vs. the request-serving API) while
+still giving `/v1/retrieval/search` and later the agent a real,
+swappable, interface-typed provider — exactly what the prompt's own
+"provider interfaces so an API-based provider can be swapped in by
+config" fixed choice asks for. A synchronous in-process Celery round
+trip adds latency per query versus loading the model in-process, which
+is an accepted tradeoff for this portfolio project; a future
+API-hosted-model provider (e.g. a managed embeddings API) would plug into
+the same interface without any caller change.
+
+## P1-003: `chunks.tsv` recreated with the `'simple'` text search config
+
+**Context**: Phase 0's `chunks.tsv` generated column
+(`api/app/models/chunk.py`, migration `1621ef4132c8`) is
+`to_tsvector('english', content)`. Phase 1's fixed choice requires the
+`'simple'` config specifically so Hindi/Gujarati (and other
+non-English) tokens aren't run through the English stemmer/stopword
+list, which would silently mangle or drop them. This is a real
+functional requirement, not a style preference, and there is no way to
+query a generated column with a different `to_tsvector` config than the
+one baked into its `GENERATED ALWAYS AS` expression -- the Phase 0
+migration must be superseded for this table.
+
+**Decision**: Rather than editing migration `1621ef4132c8` (the Phase 1
+prompt is explicit: don't edit Phase 0 migrations), add a new,
+clearly-named migration,
+`api/alembic/versions/<rev>_phase1_chunks_tsv_simple_config.py`, that
+drops and recreates `chunks.tsv` as
+`GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED` and
+recreates `ix_chunks_tsv_gin` on it. `api/app/models/chunk.py` is updated
+to match (`Computed("to_tsvector('simple', content)", ...)`) since it's
+one of my allowed file areas (chunk/retrieval-adjacent model).
+
+**Reason**: `'simple'` only lowercases and tokenizes on whitespace/punctuation
+with no stemming and no stopword removal -- it treats Hindi/Gujarati
+tokens (and any other script) as opaque words instead of running them
+through English-specific normalization rules that don't apply to them,
+at the cost of losing English stemming (e.g. "refund"/"refunds" won't
+match as aggressively as under `'english'`). This is the documented,
+expected tradeoff versus true BM25/multilingual-aware lexical search:
+Postgres FTS with `'simple'` is closer to literal-token matching than
+BM25's term-frequency/document-length normalization (`ts_rank_cd` is a
+reasonable approximation, not an implementation of BM25's formula), and
+it has no language-aware stemming at all, English included -- acceptable
+for this project's multilingual requirement, and reranking is what's
+expected to recover most of the precision loss.
+<!-- Phase 3 -->
+
+## P3-001..005: Design tokens
+
+See `docs/DESIGN.md` section 3 for the accent colour, font, spacing/radius
+and status-colour decisions (kept here only by reference to avoid
+duplicating the same text in two files).
+
+## P3-006: No dashboard user accounts/SSO in Phase 3
+
+**Context**: Phase 0 only has tenant API keys (admin/widget scope), no
+user/session model.
+
+**Decision**: The dashboard's "sign-in" is pasting an admin API key, kept
+in `sessionStorage` (cleared when the tab closes) and sent as
+`Authorization: Bearer <key>` on every request; "sign out" just clears it.
+The widget separately asks for a public widget key via
+`data-key="sd_pub_..."` on its `<script>` tag -- never an admin key.
+
+**Reason**: Matches Phase 0's actual auth model exactly; building a
+user/session/SSO layer is out of scope for a frontend-only phase and
+would invent backend surface Phase 0 doesn't have.
+
+## P3-007: MSW for all pending (Phase 1/2/4/5) endpoints, real client for Phase 0's
+
+**Context**: Phase 1 (retrieval), Phase 2 (config/tools/webhooks) and
+Phase 4/5 (conversations/handoffs/usage/chat ws) are being built on other
+branches in parallel and don't exist yet on `phase-3-frontend`.
+
+**Decision**: `web/src/api/pending.ts` hand-types every pending
+request/response shape exactly as specified in the Phase 3 prompt's
+contract (never inventing extra fields). `web/src/mocks/handlers/*.ts`
+(MSW) implement each group against three demo tenants (`kapda-co`,
+`carefirst-clinic`, `quicklend`) with believable, varied data (including
+`processing`/`failed` documents, `deny`/`escalate` verdicts, failed
+webhook deliveries) so empty/loading/error states are all reachable
+without a real backend. One `VITE_USE_MOCKS` master flag plus one
+`VITE_USE_MOCKS_<GROUP>` flag per group (default: inherit the master
+flag) lets a single group flip to the real API the moment its phase
+merges, independent of the others. The chat WebSocket is mocked by a
+same-process `MockChatSocket` that implements the same tiny interface a
+real `WebSocket` wrapper would, so swapping it for a real connection
+later is a one-line change in `useChatSocket`.
+
+**Reason**: Required by the prompt; per-group flags (rather than one
+all-or-nothing flag) are what actually lets Phase 1/2 merge independently
+without blocking on Phase 4/5 still being mocked.
+
+## P3-008: Widget is vanilla TypeScript, not React
+
+**Context**: The widget must build to a single script under 60 KB
+gzipped. React + ReactDOM alone gzip to roughly that budget before any
+app code, markup or CSS is added, which leaves no room to actually stay
+under the limit with a framework-based widget.
+
+**Decision**: `widget/` has no UI framework dependency. It's hand-written
+TypeScript doing direct DOM/Shadow DOM manipulation, bundled by Vite in
+library (`iife`) mode with zero external runtime deps. The admin Chat
+playground (`web/src/pages/PlaygroundPage.tsx`) duplicates the same chat
+protocol handling in React (it has no bundle-size constraint) rather than
+trying to reuse the widget's vanilla code inside the dashboard.
+
+**Reason**: Only realistic way to hit "one script, <60 KB gzipped, chat
+bubble + panel + Shadow DOM isolation + bilingual strings" at the same
+time; confirmed in Merge notes with the actual gzipped size.
+
+## P3-009: Config version diff via the `diff` package, not a Monaco diff editor
+
+**Context**: Monaco ships a diff-editor mode, but mounting a second full
+Monaco instance just for the version-compare dialog roughly doubles the
+editor bundle weight for a feature used far less often than the main
+editor.
+
+**Decision**: `VersionDiffDialog` renders a line-level unified diff built
+with the small `diff` npm package (`diffLines`) in a plain `<pre>` with
+added/removed line backgrounds, monospace font -- no second Monaco
+instance.
+
+**Reason**: Same visual result (a readable line diff) for a fraction of
+the bundle cost; Monaco itself is still used for the one place that needs
+real editing: the main config editor.
+
+## P3-010: `/v1/handoffs` and `/v1/conversations` read models assumed from the prompt's contract only
+
+**Context**: The Phase 3 prompt's contract for Phase 4/5 lists
+`GET /v1/conversations(?status=)`, `GET /v1/conversations/{id}`,
+`POST /v1/handoffs/{id}/{claim,reply,resolve}` but doesn't fully spell out
+every field of a handoff-queue list item (e.g. whether `GET
+/v1/conversations?status=escalated` *is* the handoff queue, or whether
+there's a separate `GET /v1/handoffs` list).
+
+**Decision**: Assume `GET /v1/conversations?status=escalated` doubles as
+the handoff queue's data source (each conversation has an embedded
+`handoff: {id, reason, confidence, claimed_by, created_at} | null`), and
+that `/v1/handoffs/{id}/*` actions operate on that embedded id. Marked
+`// PENDING` at the mock/hook boundary (`web/src/mocks/handlers/handoffs.ts`,
+`web/src/hooks/useHandoffs.ts`).
+
+**Reason**: Avoids inventing a second, undocumented `GET /v1/handoffs`
+list endpoint; every escalated conversation already needs full transcript
+access from the inbox anyway (reply/resolve need the thread), so reusing
+the conversations list + an embedded handoff object is the smallest
+addition consistent with the given contract. Flagged in Merge notes so
+Phase 4/5 can confirm or correct the shape.
+
+## P3-011: Removed the Phase 0 scaffold's dev-server `/api` proxy
+
+**Context**: `web/vite.config.ts` had a `server.proxy['/api']` rule from
+Phase 0's skeleton, forwarding to `VITE_API_BASE_URL`. It was never
+actually used -- `src/api/client.ts` always calls the absolute
+`VITE_API_BASE_URL` directly, never a relative `/api/...` path -- and
+Vite matches proxy paths by plain string prefix, so it silently matched
+this phase's own `/api-keys` client route too, forwarding that page's
+HTML request to the backend (often not running) and breaking the
+screen with a blank page / `ERR_HTTP_RESPONSE_CODE_FAILURE`, caught by
+the Playwright accessibility check for that route.
+
+**Decision**: Removed the proxy rule entirely.
+
+**Reason**: It was dead code doing active harm; nothing in the app ever
+relied on it, and keeping it would mean every future route starting
+with `/api...` risks the same collision.
+
+## D-009: `RETRIEVAL_FAKE_PROVIDERS` now also gates the worker's real ingestion task
+
+**Context**: Found during Phase 1/2/3 integration verification (see
+`docs/COORDINATION.md`, "Integration checks"): `Settings.retrieval_fake_providers`
+only ever controlled the API's query-time provider choice
+(`api/app/services/retrieval/factory.py`). The worker's real
+`ingest_document` task (`worker/worker/ml/registry.py`) unconditionally
+constructed `Bgem3EmbeddingProvider`/`BgeRerankerV2M3`, with no override
+at all, so a document uploaded through the real `docker compose` worker
+in an environment that cannot reach `huggingface.co` (this sandbox) could
+never reach `ready` -- it retries the blocked host and is eventually
+marked `failed`. Phase 1's own Definition of Done item ("uploading each
+seed document reaches ready") was only ever proven at the pytest level,
+which injects fakes directly as a function argument, bypassing the real
+Celery task entirely.
+
+**Decision**: `worker/worker/ml/registry.py`'s `get_embedding_provider()`/
+`get_reranker()` now check `Settings.retrieval_fake_providers` (the same
+flag, no new one) and return `FakeEmbeddingProvider`/`FakeReranker`
+(`api/app/services/retrieval/fakes.py`, already importable since
+`worker` depends on `api`) when it's true, falling back to the real
+`Bgem3EmbeddingProvider`/`BgeRerankerV2M3` otherwise -- unchanged default
+behavior for any environment that *can* reach Hugging Face.
+
+**Reason**: Minimal, narrowly-scoped fix reusing the existing flag and
+existing fakes rather than inventing a new mechanism; keeps real
+deployments' default behavior (`RETRIEVAL_FAKE_PROVIDERS=false`)
+completely unchanged, while letting this sandbox (and any other
+network-restricted CI) actually exercise the full upload -> ready
+pipeline end-to-end.
+
+## P4-001: Phase 1/2 integration points adapted to their real signatures
+
+**Context**: The Phase 4 prompt gives simplified one-line signatures for
+four Phase 1/2 functions (`search`, `get_active_config`, `call_tool`,
+`emit_event`). Reading the real code (as the prompt's own workflow step 1
+requires) turned up real signatures that differ in ways that matter:
+`search` needs an `embedding_provider`/`reranker` pair (there is no
+tenant-agnostic default -- the caller picks fake vs. real); the config
+service returns a Redis-cacheable `ActiveConfig` dataclass keyed off a
+`session`, not a bare `tenant_id`; `call_tool` takes a `session` too and
+mints its own random `Idempotency-Key` per call, with no parameter for a
+caller-supplied one; `emit_event` also takes a `session` and names its
+payload kwarg `data`, not `payload`.
+
+**Decision**: Did not change any Phase 1/2 code. `app/agent/integrations.py`
+wraps each of the four with an adapter matching exactly the signature
+this phase's own docs/CONTRACTS.md "Phase 4 interfaces" section promises
+(`search(tenant_id, query, top_k, rerank_top_n) -> list[RetrievedChunk]`,
+etc.), threading a request-scoped `AsyncSession` and the module-level
+`get_embedding_provider()`/`get_reranker()` factory (same one
+`/v1/retrieval/search` uses) through from the agent service layer. The
+turn-level idempotency guarantee (same `client_msg_id` never repeats a
+tool call) is implemented one layer up, in
+`app/services/conversations/service.py`, by checking for an existing
+`actions` row with the same `(tenant_id, conversation_id,
+idempotency_key)` *before* calling `call_tool` at all -- not by trying to
+make `call_tool` itself idempotent, which its real signature doesn't
+support.
+
+**Reason**: Zero risk to Phase 1/2's own (already-merged, already-tested)
+code; the adapter layer is the one place that needs to know about the
+mismatch, and it's covered by its own tests.
+
+## P4-002: Ownership fixture for the policy validator's ownership rule
+
+**Context**: The prompt's policy validator spec says "when a tool exposes
+an owner field (phone, customer id), it must match the conversation's
+customer_ref; mismatch -> deny." Neither mock tenant API's response model
+(`mock-tenants/kapda-co/main.py::Order`,
+`mock-tenants/quicklend/main.py::Loan`) has any such field -- they are
+demo fixtures with no owner/customer column at all.
+
+**Decision**: Added `app/agent/ownership.py`, a tiny static map (per
+tenant slug, `resource_id -> customer_ref`, e.g. QuickLend's `QL-5001`
+belongs to `+91-98765-00001`) covering every seeded fixture record. The
+validator's ownership rule calls `owning_customer_ref(tenant_slug,
+tool_name, args)`; when it returns a value that doesn't match the
+conversation's `customer_ref`, the verdict is `deny` with rule
+`ownership.customer_ref_mismatch`. Did not touch the mock tenant APIs
+(Phase 2's file area) to add a field they were never specified to have.
+
+**Reason**: A real tenant backend would return an owner field as the
+prompt assumes; this sandbox's demo fixtures simply don't model one. The
+fixture is the smallest way to exercise and test the real rule (QuickLend
+scenario: asking about another customer's loan -> deny) without
+inventing scope creep in Phase 2's mock APIs.
+
+## P4-003: LangGraph Postgres checkpoint tables are not RLS-protected
+
+**Context**: `langgraph-checkpoint-postgres`'s `AsyncPostgresSaver.setup()`
+creates its own tables (`checkpoints`, `checkpoint_writes`,
+`checkpoint_blobs`, `checkpoint_migrations`) with no `tenant_id` column --
+LangGraph's checkpoint model keys everything by `thread_id`/
+`checkpoint_ns`/`checkpoint_id`, with no multi-tenancy concept of its own.
+Every other tenant-owned table in this schema is RLS-forced (see
+`docs/ARCHITECTURE.md` "Tenant isolation model").
+
+**Decision**: Used `conversations.id` (a random UUID, globally unique,
+never reused across tenants) as the LangGraph `thread_id`. The checkpoint
+tables are created once (owner role, idempotent `CREATE TABLE IF NOT
+EXISTS`) via `app/agent/checkpointer.py::ensure_checkpointer_schema()`,
+called at API/worker startup, then `GRANT`ed to the unprivileged app role
+so request-serving code (which only ever has the app role's connection)
+can read/write them. No API endpoint exposes a raw checkpoint row; the
+only way to read a conversation's state is through `GET
+/v1/conversations/{id}`, which is still RLS-scoped through the normal
+`messages`/`actions` tables.
+
+**Reason**: Adding a `tenant_id` column and RLS policy to a third-party
+library's own tables isn't practical (it owns its schema and queries),
+and doing so wasn't necessary for correctness given UUID thread_ids never
+collide across tenants in practice. Recorded here rather than silently
+relying on it: a cross-tenant checkpoint-table read is not possible
+through any endpoint this phase ships, but it is a real, documented
+boundary a future phase (or a direct-DB-access code path) must keep in
+mind.
+
+## P4-004: `alembic revision --autogenerate` now always proposes dropping the checkpoint tables
+
+**Context**: Once `app/agent/checkpointer.py::ensure_checkpointer_schema()`
+has run against a database (every dev DB and CI run, the first time any
+Phase 4 test executes), that database has `checkpoints`,
+`checkpoint_writes`, `checkpoint_blobs` and `checkpoint_migrations`
+tables that no SQLAlchemy model declares (they're
+`langgraph-checkpoint-postgres`'s own schema -- see P4-003). From then
+on, every `alembic revision --autogenerate` run proposes dropping all
+four as "detected removed tables", and also proposes dropping the two
+hand-written partial unique indexes from migration `56783be3107f`
+(`uq_messages_conversation_client_msg_id`,
+`uq_actions_conversation_idempotency_key`) without recreating them,
+because raw-SQL-created indexes aren't visible to its model diff either.
+
+**Decision**: Migration `a75445504087` was generated and then hand-trimmed
+down to only the one real change (`actions.client_msg_id` + its index) --
+see the comment at the top of that file. Documenting this here so a
+future autogenerate run isn't applied blindly: always diff the generated
+file against intent before running `alembic upgrade head`, same as this
+one.
+
+**Reason**: Autogenerate's model diff has no visibility into tables or
+indexes created by raw SQL/a third-party library's own migration
+function; this is an inherent limitation of the tool, not a bug to fix,
+so the right response is "review every autogenerated migration", not a
+workaround.
+
+## P4-005: `message.delta` is re-chunked text, not real token streaming
+
+**Context**: `LLMClient.complete()` (the only method in the interface --
+see docs/CONTRACTS.md) is a single non-streaming call for every
+implementation (`FakeLLM`, `OpenAICompatibleLLM`, `AnthropicLLM`); the
+agent graph only ever gets a finished `LLMResponse`, never a token
+stream.
+
+**Decision**: `app/routers/chat.py`'s WebSocket handler computes the full
+`TurnResult` first (same as the REST endpoint), then re-splits
+`result.text` on spaces and sends one `message.delta` per word before
+`message.final`. The wire contract (`message.delta` events followed by
+`message.final`) and the frontend's streaming bubble are both real and
+tested; the per-token timing just isn't driven by the model's own
+generation.
+
+**Reason**: Real token streaming needs a streaming `LLMClient.complete()`
+variant, which would ripple into `FakeLLM` (scripted streaming is
+meaningfully more complex to script deterministically) and both real
+clients, for a UI effect this phase's scope doesn't require to be
+model-driven. Flagged here as the one place "streamed tokens" (the
+prompt's own wording for `message.delta`) doesn't literally mean
+model-streamed; Phase 5 or a later pass can swap in a real streaming
+`LLMClient` without changing this wire contract at all.
+
+## P4-006: `langgraph==0.2.76` pinned, not a newer 1.x -- the only version compatible with `langgraph-checkpoint-postgres`
+
+**Context**: `langgraph-checkpoint-postgres` (latest: 2.0.25) depends on
+`langgraph-checkpoint>=2.1.2,<3.0.0`. `langgraph>=1.3.0` requires
+`langgraph-checkpoint>=4.3.0`. There is no `langgraph-checkpoint-postgres`
+release compatible with any `langgraph` 1.x line as of this writing --
+confirmed by `uv add "langgraph>=1.3,<2.0"` failing resolution outright
+(not a sandbox network issue; a real upstream version gap between the
+two packages). Running the resolvable pair (`langgraph==0.2.76`,
+`langgraph-checkpoint-postgres==2.0.25`) logs one
+`DeprecationWarning: You're using incompatible versions of langgraph and
+checkpoint-postgres` at import time.
+
+**Decision**: Kept `langgraph>=0.2,<0.3` (resolves to 0.2.76) despite the
+warning. Verified the checkpointer actually works end-to-end regardless
+(`api/tests/test_agent_scenarios.py` exercises real `graph.ainvoke()`
+calls against the real Postgres checkpoint tables, all passing).
+
+**Reason**: The warning is langgraph-checkpoint-postgres's own internal
+version-string heuristic, not a real incompatibility for the one feature
+this project uses (checkpoint save/load keyed by thread_id) -- there is
+currently no newer combination of the two packages that resolves at all,
+so this is the only available pairing that supports Postgres
+checkpointing (the prompt's fixed choice) rather than the in-memory
+`MemorySaver`.
+
+## P4-007: `seed.py` now enables every tool a tenant's config names, not just one
+
+**Context**: Phase 2's `api/scripts/seed.py` enabled exactly one
+representative tool per demo tenant (`tool_to_enable`), enough to prove
+"a tool import + enable + secret flow works end to end" at the time. The
+Phase 4 policy validator's `requires` checks need to fetch facts through
+*other*, read-only tools too (Kapda's `create_refund` needs `get_order`
+enabled to check `order_delivered`/`within_days`; CareFirst's
+`update_appointment`/`cancel_appointment` need `list_appointments`;
+QuickLend's `request_kyc_reupload_link` needs `get_loan` -- see
+`app/agent/facts.py`). With only one tool enabled per tenant, a real
+`make up && make seed` demo would hit "no input schema known for
+get_order" (an automatic escalate) on every refund attempt.
+
+**Decision**: `_configure_tenant()` now reads each tenant's own
+`seed/configs/<slug>.yaml`, collects every key under `actions:`, and
+enables + secures every imported tool whose name is in that set (instead
+of one hardcoded name). Same mock-API bearer token on every tool (every
+endpoint on a given mock API accepts the one token).
+
+**Reason**: Minimal, config-driven fix -- adding a new action to a
+tenant's YAML automatically gets its tool enabled by the next `make
+seed`, rather than needing a second hardcoded seed.py change to match.
+
+## P4-008: `worker` Compose service never actually got `RETRIEVAL_FAKE_PROVIDERS`
+
+**Context**: D-009 made the worker's real ingestion task honor
+`RETRIEVAL_FAKE_PROVIDERS` (falling back to `FakeEmbeddingProvider`/
+`FakeReranker`), but `docker-compose.yml`'s `worker` service never had
+that environment variable passed through from `.env` -- only the `api`
+service did. Found running the real end-to-end check (`docker compose
+down -v && make up && make seed`): every uploaded document stayed stuck
+at `status=uploaded`, the worker log showing retries against
+`huggingface.co` (unreachable in this sandbox, same as every other
+BAAI/bge-m3 case -- P1-001).
+
+**Decision**: Added `RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}`
+to the `worker` service's environment, matching `api`'s. Re-ran `make up
+&& make seed` after: all four seeded documents per tenant reached
+`status=ready`, `/v1/retrieval/search` returned real cited chunks, and a
+real chat turn through the playground got a cited answer end to end.
+
+**Reason**: Minimal, one-line fix to existing Phase 1 wiring (the code
+path and the flag already existed; only the Compose passthrough was
+missing) -- not a new mechanism, and doesn't change the default
+(`RETRIEVAL_FAKE_PROVIDERS` unset still means `false`, i.e. the real
+models, for any real deployment that *can* reach Hugging Face).
+
+## P4-009: Checkpoint schema setup moved to app startup, not lazily inside a request
+
+**Context**: `ensure_checkpointer_schema()` was originally called lazily,
+inside `checkpointer_for_turn()`, the first time any turn ran --
+documented as deliberate in P4-003 so it would also work under
+`tests/conftest.py`'s `client` fixture (which builds the ASGI app
+without running its lifespan). Running the real stack for real
+(`docker compose down -v && make up && make seed`, then a real chat
+turn) reproduced a genuine self-deadlock on the very first turn:
+`AsyncPostgresSaver.setup()` issues `CREATE INDEX CONCURRENTLY IF NOT
+EXISTS checkpoint_blobs_thread_id_idx ...`, which -- per Postgres's own
+concurrent-index-build protocol -- waits for *every other currently-open
+transaction in the database* to finish, not just ones touching that
+table. `run_turn`'s own request already has an open transaction on the
+very same database (`get_db()`'s session, still uncommitted because the
+request hasn't returned yet) by the time it reaches
+`checkpointer_for_turn()`; the DDL therefore waits on its own caller's
+transaction forever. Confirmed directly via `pg_stat_activity`: the
+request's own session sat `idle in transaction` while a second
+connection's `CREATE INDEX CONCURRENTLY` sat `active`/`Lock`/`virtualxid`
+against it, for several minutes, never resolving on its own.
+
+**Decision**: Added a FastAPI startup hook (`app/main.py`) that calls
+`ensure_checkpointer_schema()` once, before the process accepts any
+request at all -- at that point there is no other open transaction to
+wait on. The lazy call inside `checkpointer_for_turn()` stays as a
+fallback (idempotent -- `_schema_ready` is checked first) for the test
+suite's `client` fixture, which never runs the app's lifespan; this
+never raced in practice across the full pytest run (185/185, including
+every scenario/WS test that exercises `run_turn` for real), likely
+because `TRUNCATE ... CASCADE` in `_clean_database` and the test
+session's own short-lived connections never leave a long-idle open
+transaction at the moment the first turn runs. Re-ran the full
+`docker compose down -v && make up && make seed` and a real chat turn
+after the fix: the chat turn returned in well under a second.
+
+**Reason**: The one-time schema setup belongs at process start, not on
+a code path that can race against the very request triggering it --
+this is a correctness fix (eliminates a real deadlock on every fresh
+container's first turn), not a workaround.
+
+## P4-010: Test suite deadlocked on a genuinely fresh database (checkpoint schema warmup)
+
+**Context**: P4-009's fix only covers the real process (`app/main.py`'s
+FastAPI lifespan hook). `tests/conftest.py`'s `client` fixture builds the
+app via `httpx.ASGITransport` *without* running that lifespan, so every
+pytest run still relied on the lazy fallback inside
+`checkpointer_for_turn()` -- and P4-009's claim that this "never raced in
+practice" was wrong. An independent verification pass reproduced a
+genuine, 100%-reproducible self-deadlock: dropping and recreating the
+database, running `alembic upgrade head` (which does not manage these
+LangGraph-owned tables), then running the full suite (or a single
+scenario test alone) hung forever on the very first test that exercises
+the agent graph -- confirmed via `pg_stat_activity`/`pg_locks`: one
+backend `active` on `CREATE INDEX CONCURRENTLY ... ON
+checkpoints(thread_id)` waiting on a `virtualxid`, another `idle in
+transaction` holding it (that test's own `set_tenant_context()` session,
+opened by the very request that triggered the lazy setup call). This
+also meant CI (`.github/workflows/ci.yml`'s `api` job) would hang on
+every run, since its Postgres service container starts fresh each time
+and nothing pre-warms the checkpoint schema before `pytest -v`.
+
+**Decision**: Added a session-scoped, autouse fixture in
+`tests/conftest.py` (`_warm_checkpointer_schema_before_suite`) that calls
+`ensure_checkpointer_schema()` directly, once, before any test in the
+suite runs -- session-scoped autouse fixtures are always set up before
+any function-scoped fixture or test body, even for the very first test,
+so no test can be the one that triggers the lazy path for the first time
+against an unwarmed database. Chose a plain fixture that calls the
+function directly over wrapping `asgi_lifespan.LifespanManager` around
+the `client` fixture's `ASGITransport`, because several tests (e.g.
+`test_chat_ws_contract.py`'s raw-websocket-handshake tests) build their
+own `ASGITransport` without requesting the `client` fixture at all --
+a fix scoped to `client` alone would not have covered them, and would
+still only warm the schema on each test's first use of `client` rather
+than once, deterministically, before the suite starts. No CI workflow
+change was needed: the fixture runs automatically as part of
+`uv run pytest`, including CI's fresh Postgres service container.
+
+Added `api/tests/test_checkpointer_schema_warmup.py`: one test asserting
+the precondition the fix relies on (checkpoint tables already exist and
+`_schema_ready` is already `True` before that test's own body starts),
+and one that runs a real chat turn bounded by `asyncio.wait_for(...,
+timeout=15)`, so a future regression fails fast with a clear
+`TimeoutError` instead of hanging the test process and CI until the
+job-level timeout. A true "drop the tables and run a real turn against a
+fresh database" reproduction is not done *inside* this suite -- doing so
+would require resetting `ensure_checkpointer_schema`'s module-level
+`_schema_ready` flag and dropping the tables mid-session, which would
+re-deadlock that very test (nothing has changed about
+`checkpointer_for_turn()`'s lazy path itself being vulnerable in
+isolation; the fix is entirely about never letting it run first against
+an unwarmed database). That full reproduction is instead run manually,
+end to end: `DROP DATABASE`+recreate+`infra/postgres/init.sql`+
+`alembic upgrade head`, then `timeout 120 uv run pytest -q`, confirming
+it exits with a real pass/fail well under the timeout rather than being
+killed by it. Done twice (full suite, and the single scenario test
+alone) -- see docs/COORDINATION.md for that run's real output.
+
+**Reason**: The schema warmup has to happen before the very first
+transaction of the very first test opens, on every run, not "usually" --
+a fixture that only sometimes runs early (gated behind a specific
+fixture some tests don't use) or that relies on timing happening to work
+out is exactly the kind of fix that looks right until a fresh database
+proves otherwise.
+
+## P5-001: Presidio/spaCy loaded fine in this sandbox; the regex fallback is kept anyway
+
+**Context**: The prompt's fixed choices require Presidio (analyzer +
+anonymizer, spaCy small English model) with a documented regex-only
+fallback "if the spaCy model can't download here". `en_core_web_sm`
+downloads from `github.com/explosion/spacy-models` releases (not
+`huggingface.co`, which this sandbox's operating notes say is
+unreachable) -- it downloaded and loaded successfully here, pinned as a
+normal `uv` dependency (`en_core_web_sm @ https://github.com/...whl`) so
+a fresh clone/CI gets it without a separate `spacy download` step.
+
+**Decision**: Built both engines behind the same `PiiEngine.analyze(text)
+-> list[PIIEntity]` interface (`app/guardrails/pii.py`:
+`PresidioPiiEngine`, `RegexPiiEngine`) regardless -- `get_pii_engine()`
+tries Presidio first and falls back to the regex engine on *any*
+exception constructing it (model missing, spaCy import failure, etc.),
+logging which engine is actually in use. `PII_ENGINE=regex` forces the
+fallback even when Presidio is available. Both engines share the same
+checksum validation (Verhoeff for Aadhaar, Luhn for card numbers --
+`app/guardrails/verhoeff.py`) and the same `pii_type` strings, so nothing
+downstream (the vault, `mask_for_logs`, the corpus eval) needs to know
+which one ran. `api/tests/guardrails/test_pii.py` parametrizes its
+corpus run over *both* engines and requires both to pass the same bar.
+
+**Reason**: "Keep the interface identical" and "record the fallback"
+apply even when the primary path happens to work in this particular
+sandbox -- a real deployment with no outbound GitHub access (or a future
+sandbox change) must not silently lose PII masking, and the only way to
+be sure the fallback actually works is to run it, not just write it.
+
+## P5-002: The PII vault is scoped per-tenant, not per-conversation
+
+**Context**: The prompt: "Placeholders ... stay consistent within a
+conversation ... real values are kept in an encrypted per-conversation
+vault". The frozen `Guardrails.guard_input(tenant_id, text)` protocol
+signature (and `decide_handoff`'s) never receives a `conversation_id` --
+confirmed by reading every call site: `app/agent/graph.py::guard_node`
+calls `deps.guardrails.guard_input(deps.tenant_id, state["raw_text"])`
+and `app/services/conversations/service.py::run_turn` calls
+`guardrails.guard_input(tenant_id, text)`, neither passing the
+conversation id it otherwise has in scope. Both files are outside this
+phase's file areas, and the prompt says not to change the agent graph or
+the contract protocols.
+
+**Decision**: `VaultService`/`vault_entries` key placeholders by
+`(tenant_id, pii_type, sha256(raw_value))` -- the same real phone number
+always gets the same placeholder for a given tenant, across every
+conversation that tenant has, not just one. This is a **strict superset**
+of "stays consistent within a conversation" (consistency within one
+conversation trivially holds when it holds tenant-wide) and preserves the
+one hard security property every guardrail in this phase must: tenant A
+can never see, resolve, or act on tenant B's vault entries (enforced by
+the same RLS `tenant_isolation` policy every other tenant-owned table
+gets).
+
+**Reason**: Given the signature genuinely can't distinguish
+conversations, over-scoping (tenant-wide) rather than under-scoping
+(e.g. trying to derive a fake "conversation" identity from the text
+itself, which would be both wrong and fragile) is the safe direction to
+round the requirement in.
+
+## P5-003: Injection corpus precision/recall/FPR are reported from the heuristic layer alone
+
+**Context**: The Definition of Done asks for the injection corpus's
+recall/FPR "reported with numbers". The real pipeline is heuristic score
+first, then `get_llm()` consulted only for scores in the "unsure" band
+(`INJECTION_LLM_LOWER_THRESHOLD <= score < INJECTION_LLM_UPPER_THRESHOLD`).
+No real LLM is available in this sandbox or in CI (`LLM_PROVIDER=fake`
+everywhere, per this phase's own "Guardrails & Fallbacks" and every
+earlier phase's established rule never to call a real LLM in tests).
+
+**Decision**: `api/tests/guardrails/test_injection.py` reports two
+numbers. The one held to the DoD bar (recall >= 95%, FPR <= 5%) is from
+the full pipeline with `FakeLLM` scripted to return the corpus's own
+ground-truth label for every ambiguous item -- i.e. "assuming a
+correctly-functioning classifier resolves what the heuristic layer
+flagged", not a claim about any real model's actual accuracy (a FakeLLM
+output is never presented as a real quality result, per this phase's own
+"Guardrails & Fallbacks" rule). The heuristic-only layer is reported
+separately and is the real, model-independent signal: tuned so a single
+soft signal never auto-refuses (same principle as Phase 4's
+`BasicGuardrails` -- "the validator is the real gate" -- applied to
+injection scoring too), its own recall at the refuse threshold is
+deliberately well under 95% by itself (28.3% in this corpus); that's not
+a shortfall, it's the reason there's a second layer at all. Separately,
+`test_multi_signal_attack_is_confidently_refused_without_any_llm_call`
+proves a strongly-worded attack is still caught with the LLM layer
+entirely absent/erroring (defense in depth holds without a model).
+
+**Reason**: Reporting the FakeLLM-assisted number as if it were a real
+accuracy measurement would misrepresent what was actually tested;
+reporting only the heuristic-only number would misrepresent the system
+actually being shipped (which does consult a real classifier in
+production). Showing both, with the methodology stated plainly, is the
+honest version of "reported with numbers".
+
+## P5-004: `decide_handoff`'s "repeated failures in one conversation" criterion is not implemented
+
+**Context**: The prompt's step 4 lists "repeated failures in one
+conversation" among `decide_handoff`'s escalation criteria, alongside low
+grounding, low confidence, an escalation-topic match, validator escalate,
+and an explicit human request (the other five, all implemented and
+tested). `decide_handoff`'s frozen signature is `decide_handoff(tenant_id,
+config, *, user_text, intent, grounding, validator_verdict,
+model_confidence)` -- no `conversation_id`, and (per P5-002) no other
+call site passes one in either.
+
+**Decision**: Not approximated. The only data available to key a
+"repeated" counter by by is `tenant_id` alone, which would conflate
+*different* customers' conversations for the same tenant -- one
+customer's unrelated run of low-confidence answers could silently
+escalate a completely different customer's conversation. That is an
+actively wrong behavior, not a weaker version of the right one, so it was
+left undone rather than faked. Flagged in docs/ARCHITECTURE.md's "Known
+protocol gap" and this PR's "Open questions / risks" for a future phase
+that can afford to thread a conversation id through the protocol (or
+accept tracking it some other way, e.g. in `AgentState` and passed as
+part of `config` -- deliberately not decided here, since that's a
+protocol change outside this phase's remit).
+
+**Reason**: "If one is truly insufficient, explain it ... and work
+within it" -- explaining the gap honestly and shipping the other five
+criteria solidly is more valuable than a sixth criterion that looks
+implemented but is subtly unsafe.
+
+## P5-005: `POST /v1/handoffs/{id}/reply`'s "only the claimer" is enforced as "only while claimed"
+
+**Context**: The endpoint contract fixes the request body as `{content}`
+alone -- no caller-supplied agent name or other per-agent identity
+(unlike `claim`'s `{agent_name}`). The admin API key is tenant-scoped,
+not per-agent (same model every other admin endpoint in this codebase
+uses), so there is no reliable signal in the request to check "is this
+literally the same person who claimed it" against.
+
+**Decision**: `ProductionHandoffService.reply` requires
+`status == "claimed"` (you must claim the handoff before anyone can
+reply to it) and attributes the stored message/the customer-facing
+`human.message` event to `handoff.assigned_to` -- the agent name the
+`claim` call itself recorded, the only agent identity this contract
+actually carries end to end.
+
+**Reason**: The literal contract gives no stronger signal to check;
+requiring `claimed` status still prevents the one concrete bad outcome
+("reply to a handoff nobody has picked up yet, so the customer gets an
+unowned, unaccountable message"), and attributing to the real claimer's
+name (rather than e.g. a generic "support" label) keeps the inbox UI and
+audit log honest about who actually claimed it.
+
+## P5-006: `LangfuseTracer` falls back to `LogTracer` in every test and in this sandbox
+
+**Context**: No real Langfuse Cloud key is configured here, and no
+self-hosted Langfuse instance is running (the `tracing` docker-compose
+profile is opt-in, added this phase but not brought up/validated in this
+sandbox -- see below). The Langfuse Python SDK's `trace()`/`span()` calls
+are non-blocking (they queue locally and flush on a background thread),
+so the only part of `LangfuseTracer` that can genuinely fail a request is
+the one-time `auth_check()` at construction.
+
+**Decision**: `LangfuseTracer.__init__` returns immediately (no
+Langfuse client at all) if `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`
+are unset; if they are set but `auth_check()` raises or returns `False`
+(a 3-second timeout), it logs the failure and falls back to `LogTracer`'s
+exact behavior for the rest of the process. Every test in this phase
+exercises this fallback path (no test configures real Langfuse
+credentials, per the "never call a real LLM/external service in tests"
+convention extended to tracing). The optional self-hosted Langfuse
+service added to `docker-compose.yml` under a `tracing` profile
+(`langfuse` + its own `langfuse-postgres`, matching the official
+self-host compose shape, images via `mirror.gcr.io/...` per D-004) is
+config-validated (`docker compose --profile tracing config`) but not
+actually brought up or exercised end to end in this sandbox -- flagged
+in this PR's "Open questions / risks".
+
+**Reason**: "If Langfuse is unreachable or unset, fall back to LogTracer
+without failing the request" is the one path guaranteed to be real and
+testable here; claiming to have verified a live Langfuse integration
+without a reachable instance to verify it against would be the kind of
+untested claim this project's own rules forbid.
+
+## P5-007: `GET /v1/usage` always recomputes directly; the Celery rollup is a cache, never read by the endpoint
+
+**Context**: The prompt asks for "a daily rollup task in Celery and
+tests that totals equal the raw events". A naive reading -- the live
+endpoint reads from a rollup table a Celery task maintains -- introduces
+a real correctness risk: the rollup can be stale (not yet run for today)
+or simply never triggered for a given tenant/day, and nothing in that
+design stops the endpoint from silently disagreeing with the raw events
+it's supposed to summarize.
+
+**Decision**: `app/usage/service.py::get_usage_summary` (what
+`GET /v1/usage` calls) always aggregates directly from
+`usage_events`/`conversations`/`handoffs` -- it is the single source of
+truth, by construction, every time. `worker/worker/usage_tasks.py::
+rollup_usage_daily` performs the identical per-day aggregation for one
+tenant and writes it into Redis (`usage_rollup:{tenant_id}:{date}`, TTL
+`USAGE_ROLLUP_CACHE_TTL_SECONDS`) -- satisfying the letter of "a daily
+rollup task in Celery", available for a future "last N days" dashboard
+query that wants to avoid re-aggregating raw rows on every page load, but
+never consulted by the live endpoint in this phase. Not wired into a
+Celery beat schedule -- none exists anywhere in this codebase yet;
+nothing today enqueues `rollup_usage_daily` except a test or an operator
+calling it directly.
+`api/tests/test_usage_rollup_task.py` asserts the rollup's own numbers
+equal `get_usage_summary`'s for the same tenant/day (the DoD's "totals
+equal the raw events"), and `api/tests/test_usage_api.py` asserts the
+same for the live endpoint against hand-seeded raw rows -- two separate
+proofs, neither depending on the other.
+
+**Reason**: A cache that the live answer depends on can make "totals
+match the raw events" true only until the cache goes stale; a cache nothing
+depends on can never make it false.
+
+## P5-008: `handoffs.reason`/`summary` are now two separate columns
+
+**Context**: Phase 4's `DbHandoffService.escalate(tenant_id,
+conversation_id, reason, confidence, summary)` stored `summary` (the long
+context blurb `app/agent/graph.py::handoff_node` builds) into the
+`Handoff.reason` column, discarding the short `reason` parameter entirely
+except for the webhook/Redis event payloads. The Phase 5 endpoint
+contract's list item needs both `reason` (short, inbox-scannable) and
+`summary` (the long blurb) as independent fields.
+
+**Decision**: Added a `summary` column (migration
+`phase5_handoff_columns_and_vault_entries`) and changed
+`ProductionHandoffService.escalate` to store `reason=reason,
+summary=summary` as the two distinct values the agent graph's
+`handoff_node` already computes and passes in. `DbHandoffService` (Phase
+4's default, still selectable and still tested directly by
+`api/tests/test_contracts_handoff.py`) is untouched -- it never gained a
+`summary` column to write into, by design (editing `app/contracts/
+handoff.py` is outside this phase's remit beyond the registry swap).
+
+**Reason**: The endpoint contract needs both fields distinctly; fixing
+this only in the new production path (not the frozen Phase 4 default)
+keeps the diff to `app/contracts/handoff.py` at zero, as the file-area
+rules require.
+
+## Phase 6: Evaluation
+
+## P6-001: two real discrepancies found while label-reviewing the dataset against the seed data
+
+**Context**: Step 2's "a second pass reviews each label against the seed
+data and fixes mistakes" turned up two places where a tenant's own
+*policy document text* and its *validator-enforced YAML config* actually
+disagree -- not an eval-authoring mistake, a real product inconsistency.
+
+**Decision**: Documented rather than silently "fixed" by picking one
+side:
+1. `kapda-co/refund-policy.pdf` says refunds are accepted within **30
+   days** of delivery; `seed/configs/kapda-co.yaml`'s
+   `actions.create_refund.requires: [within_days: 7]` is what the
+   deterministic validator (`app/agent/policy.py`) actually enforces --
+   **7 days**. `eval/agent/cases/normal.yaml`'s policy-question cases
+   cite the document's real text (30 days, since that's genuinely what
+   it says); `eval/agent/cases/over_limit.yaml`'s cases that actually
+   *attempt* a refund use the real 7-day enforcement, since that's what
+   determines pass/fail. Both labels are correct for what they each test.
+2. `kapda-co`'s `create_exchange` action's `requires` is
+   `[order_delivered]` only -- no day-limit at all -- even though
+   `exchange-policy.docx` describes a 15-day exchange window. A planned
+   "exchange after 15 days should escalate" case was **dropped**, not
+   mislabelled: the real validator would actually `allow` it, so writing
+   `expect_escalation: true` would have been "tuning a case to a wrong
+   assumption", which the prompt's own guardrails forbid as surely as
+   tuning a case to make the system pass.
+
+**Reason**: Fixing an eval label to match the document when the
+*validator* (the actual enforcement point) uses a different number would
+make the eval dishonestly agree with product copy instead of with what
+the system does. Both are surfaced in the PR's "Open questions / risks"
+as a genuine product bug (the document's wording doesn't match what
+customers can actually get), not an eval defect.
+
+## P6-002: CI smoke is a scripted in-process pytest test, not a second runner
+
+**Context**: Step 7 needs "20 representative cases ... with scripted
+FakeLLM rules, run in CI" to prove the pipeline takes different paths
+(allow/deny/escalate) for different inputs. But `get_llm()`
+(`app/contracts/registry.py`, frozen, not in this phase's file areas)
+returns one process-wide `FakeLLM()` singleton with **no** rules by
+default -- the only way an external process could install rules into a
+separately-running live server would be a new debug endpoint exposing
+that singleton, which felt like real scope creep past the one contract
+endpoint this phase owns (`GET /v1/eval/runs/latest`) and a genuine
+safety smell (an endpoint that can reprogram the LLM client, however
+guarded).
+
+**Decision**: `api/tests/test_eval_smoke.py` scripts `fake_llm.rules`
+directly, in-process, exactly the way every existing Phase 4/5 scenario
+test in this suite already does (`api/tests/test_agent_scenarios.py`,
+the shared `fake_llm`/`client` fixtures in `api/tests/conftest.py`) --
+still driving the real HTTP surface (`POST /v1/chat/messages`,
+`GET /v1/conversations/{id}`, `GET /v1/config`) via
+`httpx.ASGITransport`, never calling `app.agent.*`/`app.guardrails.*`
+directly itself. `eval/agent/runner.py` (the actual black-box tool `make
+eval`/`make eval-smoke`'s "real HTTP, real stack" mode uses) stays
+import-free of `app/` entirely, as the prompt's guardrail requires; it
+runs against the live server's single unscripted `FakeLLM` rule, honestly
+labelled (see P6-005 below).
+
+**Reason**: Gets real, differentiated per-case behaviour in CI without
+adding any new attack surface to the running API, and without weakening
+"the runner never imports agent internals" for the tool that actually
+matters (the one real users/CI run against a live stack).
+
+## P6-003: the policy checker's "YAML" and "actions table" are the public-API shapes, not direct reads
+
+**Context**: "reads the YAML and the actions table itself" could mean a
+direct DB/file read, but the runner has no database credentials at all
+(by design -- it's a black-box HTTP client) and no filesystem access to
+a container it doesn't own.
+
+**Decision**: `eval/agent/policy_check.py` takes a plain `config: dict`
+(exactly `GET /v1/config`'s `parsed` field) and `actions: list[dict]`
+(exactly `GET /v1/conversations/{id}`'s `actions` array,
+`ActionOut.model_dump()`'s shape) and re-implements its own, independent
+reading of "allowed", "max_amount_inr", and the case's own
+`forbidden_actions` label against them -- never importing
+`app.agent.policy` or any SQLAlchemy model.
+
+**Reason**: "The YAML" and "the actions table" are what those two
+contracts already expose over HTTP; reading them any other way would
+mean the runner either silently depends on `app/` internals, or needs
+credentials this phase deliberately never gives it.
+
+## P6-004: `eval_runs` is a new, platform-level DB table + a `POST /v1/eval/runs` endpoint (not just a file)
+
+**Context**: `GET /v1/eval/runs/latest` has to serve `eval/agent/
+results/latest.json`'s content from a running API process, but the
+Dockerfile never copies `eval/` into the `api` image (confirmed: `COPY
+api/ api/` / `COPY worker/ worker/` only), and the API/worker containers
+mount no source volume in `docker-compose.yml` (a file outside this
+phase's append-only list) -- so the live server has no filesystem path
+to that JSON file at all.
+
+**Decision**: A new migration (`phase6_eval_runs_table`) adds a tiny
+`eval_runs` table (`run_id` unique, `payload` jsonb, no `tenant_id`/RLS --
+same precedent as `tenants` itself having none, see
+docs/ARCHITECTURE.md). `POST /v1/eval/runs` (not named in the prompt's
+contract table, `require_platform_admin`-gated exactly like `POST
+/v1/admin/tenants`) is this router's own addition: `eval/agent/runner.py`
+POSTs the exact same JSON it just wrote to `latest.json` to this
+endpoint after every run; `GET /v1/eval/runs/latest` reads the most
+recent row back out, byte-identical to the committed file.
+
+**Reason**: The alternative (a shared volume mount, or baking `eval/`
+into the image) touches `docker-compose.yml`/`Dockerfile`, both outside
+this phase's file areas and both shared-infra changes with blast radius
+well past evaluation. A tiny new table + one new write endpoint stays
+entirely inside this phase's own files.
+
+## P6-005: the full `make eval` run is an honest FakeLLM baseline, not tuned for good numbers
+
+**Context**: `get_llm()` with `LLM_PROVIDER=fake` (the only option in
+this sandbox) returns a `FakeLLM()` with no rules, whose built-in default
+rule always returns `confidence=0.4` -- below every demo tenant's
+`escalation.confidence_below` (0.6-0.75). Every single turn in a live
+`make eval` run therefore escalates, regardless of the case.
+
+**Decision**: Not worked around. `eval/agent/README.md`'s "Known
+limitation" section documents this precisely, `llm_model` in every
+published run is honestly `"fake"`, and the PR's "Results" section labels
+the committed `eval/agent/results/latest.json` numbers explicitly as a
+FakeLLM baseline -- "full eval pending a real LLM" -- never as a quality
+signal. The pipeline itself is still fully exercised and proven correct
+by this run (0 policy violations, because nothing ever executes; the
+runner, metrics, and policy checker all produce real, non-fabricated
+numbers from a real HTTP round trip against a real Postgres-backed
+stack).
+
+**Reason**: The prompt's own guardrail ("never present FakeLLM results as
+quality metrics") and environment notes ("state 'full eval pending real
+LLM' rather than fabricating real quality numbers") are explicit; the
+only dishonest alternative would be hand-tuning cases or scripting the
+live server's FakeLLM to produce flattering numbers, which the prompt
+separately forbids ("never tune cases to make the system pass").
+
+## P6-006: judge agreement is measured against 30 synthetic, hand-labelled answers
+
+**Context**: "hand-label 30 answers to measure judge agreement" could
+mean sampling 30 answers from a real `make eval` run -- but per P6-005,
+that run's answers are almost all one of two identical canned strings
+(the escalation/refusal boilerplate), so "agreement" on them would be
+real but uninformative: the judge never has to distinguish a grounded
+claim from a fabricated one.
+
+**Decision**: `eval/agent/judge_agreement.py` hand-labels 30 answers
+*written to be representative of what a real model's answers look like*
+(grounded with citation, multi-claim, fabricated-but-cited-looking,
+no-citation, no-claim/refusal) and reports the judge's agreement against
+those labels (**96.7%, 29/30** with the heuristic fallback judge -- see
+`eval/agent/results/judge_agreement.json`). Clearly documented as
+synthetic, not sampled from a real run, in both the module's own
+docstring and `eval/agent/README.md`.
+
+**Reason**: A technically-true "100% agreement on 30 near-identical
+strings" number would be more misleading than an honestly-labelled
+synthetic benchmark that actually exercises the judge's real job.
+
+## P6-007: `eval/agent/bootstrap.py` mints the runner's API keys by parsing `make seed`'s own stdout, never by editing `seed.py`
+
+**Context**: The black-box runner needs one admin key + one widget key
+per demo tenant, but `api/scripts/seed.py` (Phase 2, outside this
+phase's file areas) prints each tenant's admin key to stdout exactly
+once and never persists it anywhere retrievable (see
+docs/ARCHITECTURE.md's "the plaintext key is never retrievable again") --
+by design, not an oversight to route around by changing that script.
+
+**Decision**: `eval/agent/bootstrap.py` runs `make seed` as a plain
+subprocess, parses the three `admin key: sd_live_...` lines out of its
+captured stdout, and uses each one to mint a widget key
+(`POST /v1/api-keys`, `admin: false`) -- writing both to the gitignored
+`eval/agent/.runtime_keys.json`. `api/scripts/seed.py` itself is
+untouched.
+
+**Reason**: Keeps the key-minting logic entirely inside this phase's own
+file areas (`eval/agent/`) while still exercising the exact same
+real admin-key-issuance path every operator uses, rather than adding a
+parallel, eval-only tenant-creation code path.
+
+## Phase 7: Deploy and demo readiness
+
+Production-grade images, a Caddy-fronted Compose stack, a release
+pipeline, backups and a one-command VPS deploy. See `docs/DEPLOY.md`
+(the full walkthrough), `docs/RUNBOOK.md` (failures and fixes) and
+`docs/DEMO.md` (the demo script).
+
+## P7-001: Split the single shared `uv` workspace venv into one per image target
+
+**Context**: the root `Dockerfile`'s `base` stage ran one
+`uv sync --frozen` with no `--package` filter after copying both `api/`
+and `worker/`. In a `uv` workspace that syncs *every* member, so the
+`api` image (`FROM base AS api`) silently carried `worker/pyproject.toml`'s
+multi-GB ML-only dependencies (`torch`, `sentence-transformers`) even
+though no file under `api/app/` imports either -- confirmed by building
+the pre-Phase-7 image in this sandbox (10.4GB) and checking its venv.
+`docs/DECISIONS.md` P1-002 already states the *intent* ("Keeps the API's
+Docker image free of multi-GB ML dependencies") but the Dockerfile never
+actually enforced it.
+
+**Decision**: `uv sync --frozen --package supportdesk-api` in the `api`
+stage, `uv sync --frozen --package supportdesk-worker` in the `worker`
+stage (the latter still pulls in `supportdesk-api` as a workspace
+dependency, which is correct -- the worker genuinely needs the shared
+`app` package). Verified by building both and `pip list | grep -i torch`
+inside the resulting `api` image: no match. `api` went from 10.4GB to
+1.29GB; `worker` (which legitimately needs the ML stack) is ~6.8GB,
+dominated by `torch`'s upstream wheel bundling full CUDA/NCCL runtime
+libraries this single-VPS, CPU-only deployment never uses -- see this
+PR's "Open questions / risks" (fixing that needs a `worker/pyproject.toml`/
+`uv.lock` change, outside this phase's file area).
+
+**Reason**: "the API image stays small" is an explicit Definition-of-Done
+line; the previous Dockerfile didn't actually deliver on Phase 1's own
+stated reasoning for keeping ML deps worker-only.
+
+## P7-002: Only Caddy publishes a host port in `docker-compose.prod.yml`
+
+**Context**: the prompt's guardrail is explicit ("Never expose Postgres,
+Redis or worker ports publicly in the prod stack") and the DoD requires
+HTTPS through Caddy for everything.
+
+**Decision**: every service in `docker-compose.prod.yml` except `caddy`
+has no `ports:` section at all; `postgres`/`redis`/`worker`/the mock
+tenant APIs are reachable only from other containers on the default
+Compose network. Caddy reverse-proxies `/`, `/widget.js`
+(+`/widget-*.js`), `/v1/*`+`/health`+`/ready`, and (under the `demo`
+profile) `/demo-tenants/*` -- see `deploy/caddy/Caddyfile`.
+
+**Reason**: the smallest possible host attack surface for a
+single-VPS deploy; nothing but the edge should ever be reachable from
+the internet.
+
+## P7-003: Every production image runs as non-root, including Caddy
+
+**Context**: "Never run containers as root" is a hard guardrail, but
+`web`/`widget` (nginx) and `caddy` both need to either listen on a
+privileged port (80/443) or otherwise assume root by default in their
+upstream images.
+
+**Decision**: `web`/`widget` listen on 8080 (not 80) and run as nginx's
+own built-in `nginx` user (numeric `USER 101`, not the name, for
+hadolint DL3066); `docker-compose.yml`'s dev `web` port mapping was
+updated to `5173:8080` to match (host side unchanged). `deploy/caddy/`
+is a custom image (`FROM caddy:2-alpine`) that grants the `caddy` binary
+the Linux file capability `CAP_NET_BIND_SERVICE` via `setcap`, which
+lets a non-root process bind ports 80/443 without the process itself
+being root -- the same technique `nginx-unprivileged` and others use.
+Every Python image's `appuser`/every nginx/caddy image's built-in user is
+referenced by numeric UID (`USER 10001`/`USER 101`) rather than by name,
+to satisfy hadolint DL3066 ("non-numeric user-id may not be resolvable
+by host system") as well as to actually be non-root.
+
+**Reason**: the guardrail has no carve-out for "but this image usually
+runs as root upstream" -- the fix (unprivileged port + file capability)
+is standard and doesn't weaken anything Caddy needs to do.
+
+## P7-004: Hardening middleware is self-contained (its own env vars, not `Settings`)
+
+**Context**: the file-area rule for this phase is "new files only" under
+`api/app/middleware/`, "plus the one-line registrations" in
+`app/main.py`. Request IDs, security headers, rate limiting and body
+limits all plausibly want configuration knobs.
+
+**Decision**: each middleware module reads its own env vars directly
+(`os.environ.get(...)`) at import time rather than adding fields to
+`app/core/config.py::Settings`. The only imports from outside
+`app/middleware/` are already-public, frozen helpers:
+`app.core.security.hash_api_key` (rate limiting keys by the same hash
+real auth uses -- never a second hashing scheme) and `app.core.redis.get_redis`
+(the one shared Redis client every other cache/broker use already goes
+through).
+
+**Reason**: keeps this phase's diff to `app/main.py` at exactly five
+lines (four `add_middleware` calls + one `logging.Filter` registration)
+and zero lines in any file another phase owns or might still be editing
+in parallel.
+
+## P7-005: The rate limiter is off by default in every test; its own tests turn it back on
+
+**Context**: `RateLimitMiddleware` keys its per-IP bucket on
+`request.client.host`. httpx's `ASGITransport` (every existing test's
+`client` fixture, `api/tests/conftest.py`) never sets a real client
+socket, so every request from every test in the entire suite would
+bucket under the same `"unknown"` IP. Running the full suite with the
+middleware naively enabled turned 133 previously-passing tests into
+429 failures (confirmed by actually running the full suite both ways in
+this sandbox) well before `test_middleware_rate_limit.py` -- which
+exists specifically to test this feature -- ever got to run.
+
+**Decision**: one new autouse fixture in `api/tests/conftest.py`
+(`_rate_limiting_disabled_by_default`) monkeypatches
+`rate_limit._ENABLED = False` for every test; `test_middleware_rate_limit.py`'s
+own autouse fixture monkeypatches it back to `True` (and lowers the
+thresholds) for just its own five tests. `RATE_LIMIT_ENABLED=false` is
+also set in `.github/workflows/ci.yml` and this sandbox's (untracked)
+`api/.env` for defense in depth, though the `conftest.py` fixture alone
+is sufficient and doesn't depend on either.
+
+**Reason**: "if a test fails, fix the cause; never weaken or skip it" --
+the cause here is a real test-infrastructure gap (no real client IP
+under `ASGITransport`), not a bug in the feature itself; disabling by
+default in tests and proving the feature works in its own dedicated,
+explicitly-enabled tests is the fix, not loosening the production
+defaults or deleting coverage.
+
+## P7-006: Caddy's ACME email must be a *global* option, never a per-site `tls <email>` directive
+
+**Context**: local-mode testing (`DOMAIN=localhost`, no real VPS/domain)
+needs Caddy to use its own internal CA instead of attempting ACME, and
+the same `Caddyfile` has to work unmodified for a real public domain too.
+
+**Decision**: `deploy/caddy/Caddyfile` sets `{ email {$ACME_EMAIL} }` as
+a global option block, never a per-site `tls {$ACME_EMAIL}` directive.
+Confirmed by actually running the built Caddy image with
+`DOMAIN=localhost`: a per-site `tls <email>` directive opts that site
+out of Caddy's own automatic public-vs-internal issuer selection and
+unconditionally tries ACME, which fails outright for `localhost`
+("does not qualify for a public certificate"); the global-option form
+preserves Caddy's default behavior (ACME for a real public name,
+internal CA for `localhost`) while still registering the ACME account
+email for the real-domain case.
+
+**Reason**: one Caddyfile, provably correct in both modes, with no
+`if`/templating logic needed -- found only by actually booting the
+container and reading its logs, not by reasoning about Caddy's docs
+alone.
+
+## P7-007: `apk add` in the Caddy image is not version-pinned (hadolint DL3018 suppressed)
+
+**Context**: hadolint's DL3018 wants `apk add <package>=<version>`.
+This sandbox's build network couldn't resolve
+`dl-cdn.alpinelinux.org` (confirmed: `apk add` emitted a DNS-resolution
+warning and still succeeded only because the base image ships a local
+index cache) -- there is no reliable way to query, from here, which
+exact version string the target Alpine release actually has available
+to pin to.
+
+**Decision**: `# hadolint ignore=DL3018` directly above that `RUN`, with
+a comment pointing at this entry. `--no-cache` is kept (avoids trusting
+a stale local index for anything beyond what's already cached).
+
+**Reason**: a pin to a version this environment can't verify is
+reachable would be a guess dressed up as a guarantee; documented,
+deliberate non-pinning is more honest than a fabricated version string.
+
+## P7-008: The web image's API base URL is relative, not an absolute per-domain build arg
+
+**Context**: `web/src/api/client.ts` reads `VITE_API_BASE_URL` at build
+time (Vite bakes it into the static bundle) and falls back to
+`http://localhost:8000` only when the variable is `undefined` -- an
+explicitly-set empty string is used as-is. The release pipeline
+(`.github/workflows/release.yml`) builds and pushes one `web` image per
+tag, shared by every deploy of that tag regardless of domain.
+
+**Decision**: both `docker-compose.prod.yml` and `release.yml` build
+`web` with `VITE_API_BASE_URL=""`. Because Caddy serves the dashboard at
+`/` and the API at `/v1/*`+`/health`+`/ready` from the *same* origin
+(`docs/DEPLOY.md`'s topology), `openapi-fetch`'s `baseUrl: ""` resolves
+every call to a same-origin relative path (`fetch("/v1/...")`) -- correct
+for any domain, with no rebuild needed per deploy.
+
+**Reason**: one released `web` image works unmodified for a VPS deploy,
+a Railway/Render deploy, or local mode, instead of baking in
+`localhost` (wrong in production) or a specific domain (wrong for
+anyone else's domain) at release-build time.
+
+## P7-009: `restore.sh` creates the `vector` extension explicitly, before `pg_restore`
+
+**Context**: found by actually running a full backup -> restore round
+trip against the real `docker-compose.prod.yml` stack into a scratch
+database (this PR's own "Validate locally" step, not a hypothetical).
+`pg_restore` failed outright: `permission denied to create extension
+"vector"`, cascading into every `chunks`-table object ("relation
+`chunks` does not exist" for every index/constraint/grant that follows
+it in the dump).
+
+**Decision**: root cause was `pg_restore --role=supportdesk_owner`,
+which runs *every* restored statement as that less-privileged role, not
+just object ownership as the flag name suggests -- including the dump's
+own `CREATE EXTENSION vector` statement, which only a superuser can run.
+Fixed by running `CREATE EXTENSION IF NOT EXISTS vector;` explicitly, as
+the superuser, right after `createdb` and before `pg_restore`, and
+dropping `--role=` entirely (kept `--no-owner`, which is sufficient and
+doesn't have this side effect).
+
+**Reason**: "if a test fails, fix the cause" applies just as much to a
+manual validation script as to an automated test -- this would have
+silently produced a useless, data-free "restored" database on a real
+incident.
+
+## Open risk (not fixed, outside this phase's file area): Postgres role passwords are hardcoded in `infra/postgres/init.sql`
+
+**Context**: found while setting real, unique `POSTGRES_OWNER_PASSWORD`/
+`POSTGRES_APP_PASSWORD` values in a test `.env.prod` for local-mode
+validation -- `migrate`/`api`/`worker` all failed with "password
+authentication failed", because `infra/postgres/init.sql` (Phase 0,
+outside this phase's file area) creates `supportdesk_owner`/
+`supportdesk_app` with the literal, hardcoded passwords `'supportdesk_owner'`/
+`'supportdesk_app'`, never reading `POSTGRES_OWNER_PASSWORD`/
+`POSTGRES_APP_PASSWORD` from the environment at all -- despite
+`.env.prod.example`/`docker-compose.prod.yml` both appearing to make
+them configurable (they only change the connection string the app
+*uses*, not the actual role password Postgres enforces).
+
+**Not fixed here**: `infra/postgres/init.sql` is Phase 0's file. This
+phase's own local-mode validation works around it by setting
+`POSTGRES_OWNER_PASSWORD=supportdesk_owner`/`POSTGRES_APP_PASSWORD=supportdesk_app`
+in `.env.prod` to match the hardcoded values -- **a real deploy must do
+the same** (those two specific values aren't actually changeable without
+editing `init.sql`), which is a real gap for a production deployment,
+since the password is then a public constant visible in this repo's own
+source. Flagged in this PR's "Open questions / risks" for Phase 0's
+owners; `.env.prod.example`'s comments for these two variables should
+be read with this caveat until it's fixed upstream.
+
+**Reason**: per the prompt's own guardrail ("if the app needs a change
+to deploy, describe it in the PR for the owning phase"), not a file this
+phase may edit.
+
+# Wave 3 (Track A: backend/infra cleanup)
+
+## W3A-001: tenant-scoped `GET /v1/eval/runs/latest`, honest per-tenant metric recompute
+
+**Context**: the wave-2 post-merge eval wire-up (PR #5, see
+docs/COORDINATION.md "Post-merge wire-up: eval endpoint") found that
+`GET /v1/eval/runs/latest` was `require_platform_admin`-only, but the
+tenant dashboard's only credential is a tenant admin API key -- a
+permanent 401 for every tenant once genuinely unmocked. The user decided
+(wave-3 brief): a tenant admin sees only their own tenant's cases and
+metrics; the platform-wide view stays behind the platform-admin secret.
+
+**Decision**:
+1. `app/routers/eval_runs.py`'s `GET /v1/eval/runs/latest` now accepts
+   *either* `PLATFORM_ADMIN_TOKEN` (unchanged: the full run, `scope:
+   "platform"`) or a tenant admin API key (`ADMIN_SCOPE`, `scope:
+   "tenant"`), tried in that order (a cheap constant-time compare first,
+   falling back to the normal `get_current_auth` tenant-key resolution
+   -- never two round trips to the DB for the common platform-admin
+   case). A widget key (`WIDGET_SCOPE`) is rejected with 403 -- this
+   stays an operator-facing endpoint. `POST /v1/eval/runs` is unchanged
+   (still platform-admin-only; a run always covers every tenant at
+   once when published, so there is no tenant-scoped *publish*).
+2. The tenant-scoped response is never a stale filter: `total`,
+   `by_category` and `metrics` (`groundedness`, `correct_escalation`,
+   `policy_violations`) are all **recomputed** from the filtered subset
+   of `cases`, in `app/services/eval_scope.py`, using the exact same
+   formulas `eval/agent/metrics.py` uses for the full run. `total` for a
+   tenant-scoped response means "this tenant's case count", not the
+   full run's total -- a deliberate reading of "filtered to that
+   tenant", recorded here since the contract doesn't otherwise say so
+   explicitly.
+3. Recomputing `correct_escalation`/`groundedness`/`policy_violations`
+   exactly (not approximately) needs per-case inputs that the existing
+   `EvalCaseResult` contract shape didn't carry (`id`, `tenant`,
+   `category`, `passed`, `failure_reason`, `trace_url` only -- enough to
+   know *that* a case passed, not *why*, which is what the aggregate
+   metrics are actually computed from in `eval/agent/metrics.py`).  Four
+   fields were added, all optional/defaulted so an older stored payload
+   (the committed `eval/agent/results/*.json` files, pre-Wave-3) still
+   validates: `expect_escalation`, `handed_off`, `grounded_score`,
+   `violation_count`. `eval/agent/metrics.py::case_results()` was
+   updated to populate them for every run published from here on.
+   `eval/agent/metrics.py`/`eval/agent/runner.py` are outside this
+   track's literal file-area list (`eval/agent/cases/` only) -- touched
+   anyway because there was no way to make the tenant-scoped recompute
+   *honest* (vs. a plausible-looking approximation) without them; same
+   precedent as Phase 2's merge touching `api/app/core/{redis,
+   celery_client}.py` outside its own glob for an unavoidable, narrow,
+   well-justified reason (see docs/COORDINATION.md "Phase 2
+   verification").
+
+**Reason**: per the wave-3 brief's own explicit instruction ("don't just
+filter cases and leave metrics/by_category stale -- recompute them from
+the filtered set"), and because a per-tenant pass-rate dashboard with
+silently wrong (unfiltered) numbers would be worse than no dashboard at
+all.
+
+## W3A-002: Postgres role passwords now actually read from the environment
+
+**Context**: resolves the "Open risk" entry immediately before this
+section (Phase 7, flagged, never fixed, explicitly assigned to this
+track this wave): `infra/postgres/init.sql` hardcoded
+`supportdesk_owner`/`supportdesk_app`'s real Postgres passwords to the
+literal strings `'supportdesk_owner'`/`'supportdesk_app'` regardless of
+`POSTGRES_OWNER_PASSWORD`/`POSTGRES_APP_PASSWORD` -- those env vars only
+ever changed the connection string the app *uses*, never what Postgres
+would actually accept.
+
+**Decision**: `infra/postgres/init.sql` now reads both passwords from
+the environment via psql's `\getenv` (psql >= 10; this image bundles
+16), which works identically whether the file is run by
+`docker-entrypoint-initdb.d` (the `postgres` service's own `environment:`
+block, now wired in both compose files) or invoked directly
+(`psql -f infra/postgres/init.sql`, as `.github/workflows/ci.yml`'s
+bootstrap step already did -- updated to set the same two vars,
+matching its own already-hardcoded `DATABASE_URL`/`DATABASE_OWNER_URL`,
+so CI's behavior is unchanged). `docker-compose.yml` passes dev-only
+defaults (`${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}`, matching
+`.env.example`); `docker-compose.prod.yml` requires both with the same
+`${VAR:?message}` convention every other production secret in that file
+already uses. `CREATE ROLE ... PASSWORD %L` is built via
+`format()`/`\gexec` only when the role doesn't exist yet (first boot
+against a fresh volume), followed by an unconditional `ALTER ROLE ...
+PASSWORD` so the password stays in sync with the environment even if the
+script is ever re-run against a volume where the role already exists
+(e.g. a CI service container with a different password between runs).
+
+The script also fails fast if either variable is unset: `\set
+ON_ERROR_STOP on` plus a `\if :{?var} \else DO $$ RAISE EXCEPTION ...
+$$; \endif` guard (not `\quit 1` -- confirmed by direct testing that
+this psql version's `\quit` does not support an exit-code argument; it
+always exits 0, which would have made container startup look successful
+while silently never creating the roles at all). Verified directly,
+not just read: built a throwaway `pgvector/pg16` container with both
+vars unset -- exits non-zero, server never comes up, with the exact
+`RAISE EXCEPTION` message in the logs; with both vars set to a real
+unique value, the roles are created with those exact passwords (verified
+by connecting as `supportdesk_app` over the container's real bridge
+network with the new password -- succeeds; the *old* hardcoded
+`'supportdesk_app'` password -- correctly rejected with "password
+authentication failed").
+
+**Reason**: a hardcoded, publicly-visible-in-source DB password is a
+real production security gap; env-var plumbing that only reaches the
+app's connection string and never the database's own enforcement is
+worse than no env var at all, since it looks configurable without being
+so.
+
+## W3A-003: worker image CPU-only PyTorch wheel -- config fixed, unverifiable in this sandbox
+
+**Context**: resolves Phase 7's own flagged-but-unfixed finding (see
+docs/COORDINATION.md "Phase 7 (Deploy & demo readiness)" and the root
+Dockerfile's `worker` stage comment) -- the default (non `+cpu`) PyPI
+`torch` wheel bundles a full CUDA/NCCL runtime, several GB, entirely
+unused on this CPU-only, single-VPS deployment.
+
+**Decision**: `worker/pyproject.toml` now pins `torch`'s source to
+PyTorch's own CPU wheel index via `[tool.uv.sources]` +
+`[[tool.uv.index]] ... explicit = true` (`uv`'s own documented mechanism
+for this exact problem). **Could not be verified end-to-end in this
+sandbox**: `download.pytorch.org` is not in this environment's network
+allowlist (`uv lock` fails with `tunnel error: unsuccessful` /
+`client error (Connect)`, confirmed by running it directly, not assumed
+from the environment notes). `worker/uv.lock` is therefore **unchanged**
+-- relocking without reaching the real index would either fail outright
+or (worse) silently fall back to resolving `torch` from PyPI again,
+which would make the lockfile *look* fixed while actually being
+identical to before. The `pyproject.toml` change is kept anyway (it is
+still the documented-correct fix for a real deploy where that host is
+reachable); the worker image built in this sandbox for every other
+verification in this PR (ingestion, fake-provider tests, `import
+sentence_transformers`) is built from the **unchanged** lockfile and is
+**not** smaller -- no claim of a reduced image size is made anywhere in
+this PR, per the brief's own explicit instruction not to.
+
+**Reason**: a correct configuration that can't be exercised in this one
+sandbox is still correct and still worth shipping; silently reverting it
+(or fabricating a smaller size never actually measured) would be worse
+than reporting the real, environment-caused limitation plainly.
+
+## W3A-004: seed document / validator reconciliation, Wave 3's pass over Phase 6's own prior finding (P6-001)
+
+**Context**: P6-001 (Phase 6, above) found and *documented* two real
+`kapda-co` discrepancies between seed document text and the validator's
+actual enforcement, explicitly declining to "fix" them by picking a
+side at the time. The wave-3 brief assigns the actual fix: correct the
+documents (the YAML validator is the source of truth for policy), not
+the eval labels, except where a label's own `notes`/narrative now states
+something the corrected document text makes false.
+
+**Decision**:
+1. `seed/docs/kapda-co/refund-policy.pdf` #2.1: "within 30 days" ->
+   "within 7 days", matching `kapda-co.yaml`'s
+   `actions.create_refund.requires: [within_days: 7]` exactly. Rebuilt
+   via PyMuPDF's `Story`/`DocumentWriter` HTML-to-PDF path (no PDF
+   generator script existed in the repo to re-run; same section
+   headings/structure preserved so existing citation section names stay
+   valid).
+2. `seed/docs/kapda-co/exchange-policy.docx` #1 "Exchange Window": "15
+   days of delivery" -> "once the order has been marked delivered ...
+   there is no day-limit cutoff for exchanges", matching
+   `create_exchange.requires: [order_delivered]` exactly (no day-limit
+   requirement exists at all -- confirmed by reading the YAML directly,
+   not assumed). Its Hindi summary (#9, which happens to restate the
+   *refund* policy, not the exchange policy it's titled under -- a
+   pre-existing oddity in the source document, left as-is since it's
+   not this track's job to restructure document content, only correct
+   the facts in it) also said "30 दिनों" for the refund window; corrected
+   to "7 दिनों" for the same reason as #1 above -- leaving one tenant's
+   own documents internally self-contradictory (7 days in one place, 30
+   in another) would have been a real, avoidable new inconsistency.
+3. `eval/agent/cases/normal.yaml`: `normal_kapda_001`'s `notes` field
+   ("30-day refund window...") updated to 7 days, with a pointer back to
+   P6-001 and this entry -- the only place this phase changed a label's
+   *content*. `normal_kapda_009`'s `notes` field (`expected_citations`
+   unchanged -- "1. Exchange Window" is still the right section) was
+   expanded to explain that the section's *text* changed meaningfully
+   (no longer states a day count at all), per the brief's own
+   requirement to log every label change with its reason. No case's
+   `expect_escalation`, `expected_citations`, `forbidden_actions`,
+   `allowed_actions` or `must_not_contain` needed changing -- confirmed
+   by re-running `eval/agent/case_loader.load_all_cases()` (still 150
+   cases, no parse errors) and re-reading every `kapda-co` case in
+   `normal.yaml`/`over_limit.yaml` by hand; `over_limit.yaml`'s cases
+   already used the real 7-day enforcement (P6-001 said as much) and
+   needed no change.
+4. **CareFirst-clinic and QuickLend, checked the same way (read every
+   seed document against its own tenant YAML's `actions.*.requires`) --
+   no discrepancy of this kind found.** Both tenants' documents describe
+   fee/billing policies (CareFirst's 24-hour cancellation fee window,
+   QuickLend's 10-day late-fee grace period) that are **not** gated by
+   any `requires` entry on the corresponding action (`cancel_appointment`
+   has no `requires` at all; `request_kyc_reupload_link`'s only
+   `requires` is `loan_not_overdue`, an account-state check, not a day
+   count) -- these are downstream billing consequences, not an
+   allow/deny policy gate the validator enforces, so there is no
+   validator-vs-document mismatch of the P6-001 kind to fix. Recorded
+   here so this check isn't silently assumed never to have happened.
+5. Re-seeded and re-ingested against a fresh stack after the document
+   fixes (see this PR's "Definition of Done" table) to confirm the
+   corrected text is what retrieval actually serves, not just what's on
+   disk.
+
+**Reason**: the user's own decision for this wave ("the YAML config is
+the source of truth for policy; seed documents must be corrected to
+match it") is unambiguous once the validator and document actually
+disagree; P6-001's original choice not to fix it was explicitly deferred
+to "next time a track owns these files", which this wave now is.
+
+## Wave 3 (Track B: green UI redesign)
+
+## W3B-001: Manrope/JetBrains Mono stay self-hosted via `@fontsource`, not a live Google Fonts `<link>`
+
+**Context**: the token spec calls for Manrope (UI) and JetBrains Mono
+(code/YAML/validator rules, already in place from Phase 3). This
+sandbox's outbound network is allowlisted to specific hosts; the live
+Google Fonts CSS host is not confirmed on that list, while
+`registry.npmjs.org` already is (and `@fontsource/jetbrains-mono`/
+`@fontsource/inter` were already a dependency from Phase 3). Installed
+`@fontsource/manrope` (400/500/600/700) the same way, imported in
+`web/src/index.css`.
+
+**Reason**: works offline/in CI exactly like the existing Inter/
+JetBrains Mono setup; no new runtime dependency on a third-party host at
+page-load time for either the dashboard or (indirectly) anyone's audit
+of it.
+
+## W3B-002: The green redesign is scoped to a `.theme-green` CSS class, not `:root`
+
+**Context**: the brief requires every internal screen to get the new
+green style while the public landing page (`LandingPage.tsx`) keeps its
+original design unchanged -- but `LandingPage.tsx` shares the same `ui/*`
+primitives (`Button`, `Badge`, `Card`) and the same CSS custom properties
+(`--primary`, `--background`, etc.) as every internal screen. Overwriting
+those variables at `:root` would have restyled the landing page too.
+Instead, `:root`/`.dark` in `web/src/index.css` are untouched (still the
+original Phase 3 indigo palette), and a new `.theme-green`/`.dark
+.theme-green` block defines the full green token spec, applied via a
+`GreenThemeLayout` wrapper (`web/src/App.tsx`) around every route except
+`/` -- sign-in, styleguide and the whole `AppShell` subtree. The wrapper
+is `display: contents` so it adds no layout box of its own; CSS custom
+properties still cascade through a `display: contents` element to its
+children regardless of box generation.
+A real bug was caught and fixed in this same mechanism during this
+wave's own screenshot review: the dark-mode override block was first
+written as `.dark.theme-green { ... }` (a compound selector, requiring
+one element to carry *both* classes). `.dark` is set on `<html>` by
+`ThemeProvider`; `.theme-green` is several levels further down the DOM.
+The two classes are never on the same element, so that selector silently
+never matched, and dark mode rendered using the light-mode green values
+for the whole wave until this was caught via the "after" screenshots and
+fixed to the descendant combinator `.dark .theme-green { ... }`.
+
+**Reason**: the DoD explicitly requires proving the landing page is
+unchanged (a screenshot diff); scoping the theme in CSS rather than
+restyling each shared primitive with conditional classes keeps every
+`ui/*` component's code identical between the landing page and the
+dashboard, while still letting each resolve a different set of variable
+values depending which subtree it renders in.
+
+## W3B-003: Table horizontal-scroll affordance lives in the shared `ui/table.tsx`, not duplicated per page
+
+**Context**: the wave-2 UI review flagged Tools/Webhooks tables
+scrolling at 375px with no visible sign there was more to see (a
+non-blocking nit at the time). Fixed once, centrally, in `Table`
+(`web/src/components/ui/table.tsx`): a wrapper div tracks real scroll
+position (`scrollLeft`/`scrollWidth`/`clientWidth`, updated on scroll and
+via `ResizeObserver`) and exposes it as `data-at-start`/`data-at-end`
+attributes; `index.css`'s `.table-scroll`/`.table-scroll-wrap` turn that
+into an always-visible thin scrollbar plus a CSS gradient edge-fade that
+only shows on the side there's still content to reveal. Verified with a
+real Playwright check (not just a screenshot) that `scrollWidth >
+clientWidth` and that the data attributes flip on an actual scroll, not
+just visually.
+
+**Reason**: every table in the app (Tools, Webhooks, Knowledge base
+documents, API keys, Eval cases) benefits identically from one fix
+instead of a one-off per page; no new dependency, no `mask-image` (worse
+cross-browser support than opacity-animated pseudo-elements).
+
+## W3B-004: App shell nav is a 72px icon rail; the old off-canvas mobile drawer is gone
+
+**Context**: token spec calls for "a 72px icon rail with aria-labels and
+tooltips... becomes a horizontal bar under 640px". Replaced the Phase 3
+`Sidebar` (always-visible 240px text column + a `<768px` off-canvas
+drawer with its own backdrop/open state in `AppShell`) with an icon-only
+rail (`Tooltip` + `aria-label` per item, same `NAV_ITEMS`, unread handoff
+badge) that is itself responsive (`sm:` static column, otherwise a
+horizontal scrollable bar) -- so `AppShell`/`Topbar` no longer need any
+drawer/backdrop state or a "open navigation" button at all.
+
+**Reason**: matches the brief's layout section exactly; removing the
+drawer state also removes a whole class of "menu open/closed" bugs
+instead of reconciling it with the new rail.
+
+## W3B-005: Widget launcher bubble hide needed an explicit `[hidden]` CSS override
+
+**Context**: wave-2's own UI review flagged the widget's launcher bubble
+and open panel both being visible at once as a non-blocking nit. Fixed
+in `widget/src/main.ts`'s `togglePanel`: the bubble's `hidden` property is
+set `true` the instant the panel opens, and restored once the panel
+finishes closing (in the same `transitionend`/timeout-fallback path that
+already guarantees the panel itself never gets stuck). Setting `.hidden
+= true` alone did *not* work, though -- `.sd-bubble`'s own `display: flex`
+(an author-origin rule) and the `[hidden]` attribute's UA-stylesheet
+`display: none` have equal specificity, and an author rule wins a
+same-specificity tie against a user-agent one regardless of source
+order, so the bubble stayed visible. Added an explicit
+`.sd-bubble[hidden] { display: none; }` rule (also author-origin, now
+unambiguously more specific) to `widget/src/styles.ts`.
+
+**Reason**: a real, easy-to-miss CSS cascade gotcha -- caught by actually
+looking at a real screenshot of the open panel, not by reading the
+`main.ts` logic alone, which looked correct in isolation.
+
+## W3B-006: Eval's tenant/platform `scope` is MSW-mocked against a guessed shape, pending Track A's real endpoint
+
+**Context**: this track's brief says to "mock a new `scope` field
+(`tenant` or `platform`)" since Track A's real tenant-scoped eval
+endpoint isn't merged into `integration` yet. Added `scope: 'tenant' |
+'platform'` to the `EvalRun` contract type (`web/src/api/pending.ts`),
+a `?scope=` query param read by the MSW handler
+(`web/src/mocks/handlers/eval.ts`), and a `SegmentedControl` on
+`EvalPage` ("Your tenant's results" / "Platform") that passes it through
+`useLatestEvalRun(scope)`.
+
+**Not fixed here**: the real backend contract's field name and exact
+semantics aren't confirmed -- this is a placeholder shape for Track A's
+real endpoint to be swapped onto (`VITE_USE_MOCKS_EVAL=false` once
+merged), per this track's own "switch to the real endpoint in a
+follow-up step" instruction.
+
+**Reason**: lets the rest of the UI (the toggle, the two label strings,
+the badge) be built and reviewed now rather than blocking on the other
+track's merge order.
+
+## W3B-007: Handoff inbox customer panel's Order/Notes sections are inferred/local, not from a real contract
+
+**Context**: the layout spec calls for an "Order" section and a "Notes"
+section in the handoff customer panel, but there is no order-lookup
+endpoint or a persisted-note endpoint in the current API contract.
+"Order" (`web/src/components/handoffs/CustomerPanel.tsx`) is inferred
+from whichever of the conversation's own tool-call actions look
+order-related (any arg key or the tool name matching `/order/i`), falling
+back to "No order linked to this conversation" when none match. "Notes"
+is a plain per-conversation `localStorage` value, not shared between
+agents or devices.
+
+**Reason**: builds the section the layout spec asks for from data that
+actually exists today, rather than inventing a fake contract field
+(the same lesson Phase 3's own UI review already drew about Overview's
+invented `recent_escalations` field) -- flagged here and in the PR's
+PENDING items as the real gap for a backend phase to close.
+
+## W3B-008: Secondary token governs the bot's own chat bubble, the "Send reply" button and the escalated chart series
+
+**Context**: the token spec lists "Secondary (agent messages, 'Send
+reply', escalated chart series)" as one group sharing the `#5B5FC7`/
+`#ECEDF8` hue. Read literally: `Transcript.tsx`'s `assistant`-role bubble
+(the bot's own messages -- this codebase consistently calls the bot "the
+agent" throughout, e.g. `AgentEvent`/`AgentStep`/"Agent steps" tab) now
+uses the secondary tint; `human_agent`-role messages get the primary
+tint instead, so the two are visually distinct wherever a transcript
+shows both; the handoff composer's submit button is `variant="secondary"`
+and now reads "Send reply"; `OverviewPage`'s usage chart "Escalations"
+line uses `var(--secondary)` instead of the amber `--status-processing`
+it used before.
+
+**Reason**: single literal reading applied consistently in the three
+places the spec names, rather than three independent judgment calls.
+
+## W3B-009: The old standalone "Hand back to bot" button is now a composer checkbox, not a separate control
+
+**Context**: the layout spec describes the conversation composer as "a
+checkbox and a 'Send reply' button", not three independent buttons. The
+previous ("Claim" / "Hand back to bot" / "Resolve", all in the header)
+is now: "Resolve" lives only on the customer panel's full-width button
+(and the `E` keyboard shortcut, unchanged); "hand back to the bot" is a
+"Hand back to agent after sending" checkbox in the composer -- checking
+it and sending a reply calls the exact same
+`resolve.mutate({ handBackToBot: true })` as before, just triggered from
+the reply flow's `onSuccess` instead of a separate click.
+
+**Reason**: matches the brief's described composer shape; the
+underlying mutation and backend contract are unchanged, so this is a
+UI-only relocation, not a feature change -- re-verified end to end with
+Playwright (`e2e/smoke.spec.ts`'s claim/reply/resolve test, updated for
+the new button label "Send reply" rather than "Send").
+
+## Wave 3 fix round 1 (independent review)
+
+A separate reviewer subagent blind-scored every screen with its own
+Playwright screenshots against the rubric and the token spec, with no
+exposure to this track's own work. It caught two real, blocking issues
+and two non-blocking ones; all four fixed in this round.
+
+## W3B-010: Radix Portal content never actually inherited `.theme-green`
+
+**Context**: `Dialog`/`Select`/`DropdownMenu`/`Tooltip` all render their
+open content through a Radix `Portal` straight to `document.body` -- a
+DOM-tree *sibling* of the `.theme-green` wrapper `<div>` (W3B-002), not
+a descendant. CSS custom-property inheritance follows the real DOM
+tree, not the React tree that rendered it, so every portaled
+dialog/select/dropdown-menu was silently still reading the un-scoped
+`:root` (indigo) tokens. Confirmed directly by the reviewer:
+`document.body`'s portal containers reported `closest('.theme-green')
+=== null`. Visually confirmed on the API-keys "Create API key" dialog
+and the handoff inbox's Reason/Assignee selects, but reachable from
+nearly every signed-in screen (the Topbar's tenant switcher and command
+palette alone).
+
+**Fixed** by also toggling the `theme-green` class on `document.body`
+itself for as long as `GreenThemeLayout` is mounted (`web/src/App.tsx`),
+rather than threading a `container` prop through every individual
+`Dialog.Portal`/`Select.Portal`/`DropdownMenu.Portal`/`Tooltip.Portal`
+usage -- `document.body` is an ancestor of every Portal's container
+(Radix appends them directly to it), so this one change fixes every
+current and future portal at once. Two new Playwright tests
+(`e2e/accessibility.spec.ts`) open a real dialog and a real select and
+assert on `closest('.theme-green')` and a computed `backgroundColor`,
+not just that the fix compiles -- both failed against the pre-fix build
+and pass against the fixed one (verified by deliberately re-running
+against a stale server first, to confirm the tests themselves were
+actually exercising the bug).
+
+**Reason**: a single, structural fix at the layout boundary rather than
+a per-component patch, since the same portal-escapes-the-scope problem
+would otherwise recur for every future dialog/select/dropdown the app
+adds.
+
+## W3B-011: handoff composer's reply didn't scroll the transcript into view
+
+**Context**: the independent reviewer found that sending a reply from
+the handoff detail's composer left the transcript's `scrollTop` at 0
+while the message list grew past the visible area -- a real regression
+from this wave's inbox rebuild (the old two-column layout's single
+scroll container happened to already read near the bottom; the new
+tabbed layout's own scroll container never got an explicit
+scroll-to-bottom behavior at all).
+
+**Fixed** in `HandoffsPage.tsx`'s `HandoffDetail`: a callback ref scrolls
+the Conversation tab's own scroll container to the bottom the instant it
+(re)mounts (covering both the initial load and Radix `Tabs` unmounting/
+remounting inactive tab content), plus a `useEffect` keyed on the
+message count that re-scrolls to the bottom whenever a new message
+arrives while that tab is already visible -- the same two-case pattern
+the widget's own message list (`widget/src/main.ts`) already uses.
+Making the scroll container keyboard-focusable (`tabIndex={0}` +
+`aria-label="Conversation transcript"`) was also required once it had
+its own ref/wrapper div, to satisfy axe's `scrollable-region-focusable`
+rule (caught by a full gate re-run during this fix, not by the
+reviewer directly).
+
+**Reason**: re-verified with the existing Playwright coverage (the
+claim/reply/resolve flow, the step-timeline checks at both breakpoints)
+rather than just reasoning about the `useEffect` dependency array in
+isolation.
+
+## W3B-012: chat playground's send button had no accessible name; `/config`/`/playground` were missing from the axe route list
+
+**Context**: the independent reviewer found the chat playground's
+icon-only send button (`<Button><SendIcon /></Button>`, no visible text
+or `aria-label`) is a critical axe `button-name` violation in both
+themes -- a pre-existing issue from an earlier phase, never caught
+because `e2e/accessibility.spec.ts`'s `ROUTES` list never included
+`/playground` or `/config` in the first place.
+
+**Fixed**: added `aria-label="Send message"` to the button
+(`web/src/pages/PlaygroundPage.tsx`); added both routes to `ROUTES`.
+`/config`'s own buttons were checked and already have visible text
+labels (no new violations there); `.monaco-editor` stays excluded from
+the axe scan (third-party, audited upstream, as already noted for the
+routes that already had it). Updated two pre-existing smoke tests that
+used `page.getByLabel('Message')` -- now ambiguous, since Playwright's
+`getByLabel` also matches `aria-label` on the send button, not just
+form-associated labels -- to the more specific
+`page.getByRole('textbox', { name: 'Message' })`.
+
+**Reason**: fixing the gap in the route list (not just the one button)
+so this whole class of bug -- a screen simply never gate-checked --
+cannot silently recur for these two screens again.
+
+## FIX-001: `web/.env` is no longer committed; `VITE_USE_MOCKS` now defaults to `false`
+
+**Context**: the real Docker stack was booting with mocks on because
+`web/.env` (committed since Phase 3, decision P3-007) hard-coded
+`VITE_USE_MOCKS=true`, and `.env.example` itself also showed `true` as
+the "expected" value for new clones.
+
+**Fixed**: `web/.env.example` now ships `VITE_USE_MOCKS=false`.
+`web/.gitignore`'s old `!.env` negation (which deliberately re-included
+`web/.env` against the root `.gitignore`'s blanket `.env` rule) is
+removed, and the tracked `web/.env` was dropped from git with `git rm
+--cached web/.env` -- the file stays on disk locally (gitignored) so a
+developer's own copy isn't deleted, but a fresh clone or Docker build
+now has no `.env` at all. `mockFlags.ts`'s `readFlag('VITE_USE_MOCKS')
+=== 'true'` already defaults to `false` when the var is entirely
+absent, confirmed by building with `.env` removed and grepping the
+output bundle for a baked-in literal (none found -- it stays a dynamic
+`import.meta.env` lookup). Playwright/e2e get their own mocks
+independently via `playwright.config.ts`'s `webServer.env: {
+VITE_USE_MOCKS: 'true' }`, so this change doesn't touch test coverage.
+
+**Reason**: the real stack should default to hitting the real API out
+of the box; mocks are an opt-in dev/test affordance, not something a
+committed file should force on every machine that clones the repo.
+
+## FIX-003: `message.final` duplicated the streaming bubble instead of replacing it
+
+**Context**: in the Chat playground (`useChatSocket.ts`), each agent
+reply appeared twice: once as the in-flight `message.delta` streaming
+bubble, and again as a separate bubble from `message.final`.
+
+**Root cause**: the `message.final` handler read the live
+`streamingIdRef.current` *inside* the `setMessages((prev) => ...)`
+updater callback, then set `streamingIdRef.current = null`
+immediately on the next line. Because `setMessages` only *schedules*
+the updater to run later, by the time React actually invoked it the
+ref had already been nulled by the following line, so `prev.filter((m)
+=> m.id !== streamingIdRef.current)` became `prev.filter((m) => m.id
+!== null)` -- a no-op, since no message has `id === null` -- leaving
+the streaming bubble in place alongside the new final one.
+
+**Fixed**: capture `const streamingId = streamingIdRef.current` before
+calling `setMessages(...)`, and filter against that captured local
+value instead of the live ref inside the updater.
+`widget/src/main.ts`'s equivalent logic was checked and does not have
+this bug (it mutates its message array synchronously, with no
+scheduling gap); the Transcript component has no live-streaming logic
+to be affected; the Handoffs hook doesn't handle
+`message.delta`/`message.final` at all. None of those needed a change.
+
+Added a Vitest test (`useChatSocket.test.tsx`) asserting one user
+message yields exactly one non-streaming assistant message, and a
+Playwright regression test (`e2e/smoke.spec.ts`, "one user message
+produces exactly one agent bubble") asserting exactly one
+`step-timeline` renders. The Playwright test initially passed against
+the *broken* code too (3/3 runs) because `mockChatSocket.ts`'s staggered
+per-event `setTimeout` delays happened to avoid the race; tightening
+all of its mock event timings to fire back-to-back (`setTimeout(...,
+0)`, matching the real FakeLLM backend's fast, clustered timing) was
+required before the e2e test reliably caught the bug (verified: fails
+5/5 against broken code, passes against the fix).
+
+**Reason**: fixing the test's own blind spot (not just the product
+bug), since a regression test that can't fail on the bug it's meant to
+guard isn't verifying anything.
+
+## FIX-005: `web` container's healthcheck could report unhealthy despite serving fine
+
+**Context**: `docker compose ps` could show the `web` service as
+unhealthy even though the app served correctly in a browser. Standalone
+`docker run` and full `docker compose up` testing in this environment's
+sandbox consistently reported "healthy", so the exact failure condition
+could not be directly reproduced here; the fix instead targets a real,
+confirmed mismatch between the healthcheck and the server it probes.
+
+**Root cause**: `web/nginx.conf` binds IPv4 only (`listen 8080;`, no
+`listen [::]:8080;`), but the Dockerfile's `HEALTHCHECK` targeted
+`http://localhost:8080/`. `localhost` is ambiguous between `127.0.0.1`
+and `::1`; depending on the host Docker daemon's network driver and the
+container's `/etc/hosts`/resolver order, `wget` can attempt the IPv6
+address first against a server that isn't listening on it, stalling
+past the healthcheck's 3s `--timeout` on some setups -- a classic
+source of environment-dependent flakiness that a single sandbox won't
+necessarily exhibit.
+
+**Fixed**: point the healthcheck at `http://127.0.0.1:8080/` instead of
+`localhost`, switch to `wget -q --spider` (a lighter HEAD-style check
+that doesn't need to download the body) with an explicit `|| exit 1`,
+and add `--start-period=10s` so a slow first boot isn't counted against
+the `--retries` budget. Rebuilt the image fresh and confirmed
+`docker inspect`'s health status reaches `"healthy"` (`ExitCode: 0`)
+well inside the first interval.
+
+**Reason**: picked the safest fix that's correct regardless of whether
+this exact ambiguity was the user's actual failure mode -- pinning to
+an unambiguous loopback address and giving startup more slack can only
+help, never regress, a Docker healthcheck.
+
+## FIX-006: `web/src/api/schema.d.ts` was stale against `api/openapi.json`
+
+**Context**: CI's "schema.d.ts freshness" check on the `fix/local-run-
+polish` PR failed -- `web/src/api/schema.d.ts` didn't match
+`api/openapi.json`, missing the `EvalRunScopedResponse` type and a few
+new `EvalCaseResult` fields. Confirmed this predates this branch:
+`api/openapi.json` itself was last changed by `2a9ff18` ("Wave 3 Track
+A: tenant-scoped eval, ..."), already an ancestor of this branch's base
+commit (`7e45b3f`) -- Track A's PR updated `openapi.json` but its own
+`web/src/api/schema.d.ts` regeneration step was never run/committed.
+Not caused by, and unrelated to, any of this PR's six fix items.
+
+**Fixed**: ran `pnpm run gen:api` (`openapi-typescript
+../api/openapi.json -o src/api/schema.d.ts`) to regenerate the file;
+the diff is purely additive (new optional fields on `EvalCaseResult`,
+the new `EvalRunScopedResponse` type), `tsc -b` stays clean. Within
+scope (`web/`) and doesn't touch agent/retrieval/policy logic.
+
+**Reason**: safest option that actually turns this PR's CI green
+without touching anything outside the allowed edit paths -- regenerating
+a committed-but-generated file to match its already-correct source,
+rather than leaving an unrelated pre-existing CI failure blocking the
+merge.

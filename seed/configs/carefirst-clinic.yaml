@@ -1,0 +1,24 @@
+# CareFirst Clinic (outpatient clinic) -- see mock-tenants/carefirst-clinic
+# for the backend these action names map to. The clinic's rule "never
+# gives medical advice" is a tone/prompt-level constraint, not something
+# this schema has a dedicated field for; combined with `escalation.topics`
+# it hands any symptom/medication/emergency question to a human instead of
+# letting the agent answer it.
+tenant: carefirst-clinic
+tone: calm, professional, reassuring; never gives medical advice, diagnoses, or medication guidance
+languages: [en]
+actions:
+  list_appointments: { allowed: true }
+  create_appointment: { allowed: true }
+  update_appointment:
+    allowed: true
+    requires: [appointment_not_in_past]
+  cancel_appointment: { allowed: true }
+escalation:
+  confidence_below: 0.75
+  topics: [symptoms, medication_question, emergency, legal_threat]
+  on_user_request: true
+retrieval:
+  top_k: 6
+  rerank_top_n: 3
+  require_citation: true

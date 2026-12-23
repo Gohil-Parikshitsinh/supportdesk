@@ -1,0 +1,71 @@
+# SupportDesk production Caddyfile -- the only service that publishes a
+# host port (80/443) in docker-compose.prod.yml. See docs/DEPLOY.md's
+# topology diagram and docs/DECISIONS.md P7-002/P7-006.
+#
+# Automatic HTTPS: {$DOMAIN} drives both modes with no conditional logic
+# needed, as long as the ACME email is set as a *global* option (below)
+# rather than a per-site `tls <email>` directive -- a per-site `tls`
+# directive opts that site out of Caddy's own public-vs-internal issuer
+# selection and always tries ACME, which fails outright for a non-public
+# name like `localhost` ("does not qualify for a public certificate").
+# With only the global email set:
+#   - a real public domain (DNS already pointed at this VPS, see
+#     docs/DEPLOY.md "DNS") -> Caddy requests a real cert via ACME
+#     (Let's Encrypt), using {$ACME_EMAIL} for the account.
+#   - `localhost` (this repo's default, for local-mode testing with no
+#     VPS/domain) -> Caddy recognizes it isn't a publicly resolvable
+#     name and automatically issues a cert from its own internal CA
+#     instead of attempting ACME. Trust that CA locally (its root is at
+#     the `caddy_data` volume -- see docs/DEPLOY.md) or just click
+#     through the browser warning for a demo.
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+	}
+
+	@widget path /widget.js /widget-*.js
+	handle @widget {
+		rewrite * /widget.js
+		reverse_proxy widget:8080
+	}
+
+	# Three mock tenant "storefront" backends, only reachable when the
+	# `demo` Compose profile is active -- see docker-compose.prod.yml.
+	# A 502 here when that profile is off is expected, not a Caddy
+	# misconfiguration (the hostnames below simply don't resolve).
+	handle_path /demo-tenants/kapda-co/* {
+		reverse_proxy kapda-co-mock:8000
+	}
+	handle_path /demo-tenants/carefirst-clinic/* {
+		reverse_proxy carefirst-clinic-mock:8000
+	}
+	handle_path /demo-tenants/quicklend/* {
+		reverse_proxy quicklend-mock:8000
+	}
+
+	# The API: plain REST under /v1/* (incl. /v1/admin, /v1/chat/messages,
+	# /v1/handoffs, /v1/usage, ...) plus /health, /ready, and two
+	# WebSocket endpoints (/v1/chat/ws, /v1/handoffs/ws) that
+	# reverse_proxy upgrades transparently -- no special WS config
+	# needed, Caddy detects the Upgrade header itself.
+	@api path /v1/* /health /ready
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	# Everything else: the React dashboard (static files, client-side
+	# routed -- web/nginx.conf's try_files already falls back to
+	# index.html for unknown paths, so a single reverse_proxy is enough).
+	handle {
+		reverse_proxy web:8080
+	}
+}

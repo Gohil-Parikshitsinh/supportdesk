@@ -1,0 +1,74 @@
+[project]
+name = "supportdesk-worker"
+version = "0.1.0"
+description = "SupportDesk Celery worker (Phase 0: skeleton only)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "celery>=5.4,<6.0",
+    "redis>=6.1,<7.0",
+    "supportdesk-api",
+    # Phase 1: ingestion (parsing) and real embedding/reranker model providers.
+    # Heavy ML libs are deliberately kept in the worker package only, never
+    # added to api/pyproject.toml -- see docs/DECISIONS.md P1-002.
+    "sentence-transformers>=3.3,<4.0",
+    "torch>=2.5,<3.0",
+    "pymupdf>=1.24,<2.0",
+    "python-docx>=1.1,<2.0",
+    "beautifulsoup4>=4.12,<5.0",
+    "lxml>=5.3,<6.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9.0",
+    "pytest-asyncio>=0.24,<1.0",
+    "ruff>=0.7,<1.0",
+    "mypy>=1.13,<2.0",
+]
+
+# Wave 3 (W3A-003): the default (non "+cpu") PyPI `torch` wheel bundles a
+# full CUDA/NCCL runtime (several GB of nvidia-*-cu12 packages), entirely
+# unused on this single-VPS, CPU-only deployment -- see docs/DECISIONS.md
+# P7-001 (flagged, not fixed, in Phase 7) and the `worker` stage of the
+# root Dockerfile's own comment on why the image can't just have the
+# CUDA files deleted post-install. `uv`'s documented mechanism for this
+# (https://docs.astral.sh/uv/guides/integration/pytorch/) is pinning the
+# `torch` *source* to PyTorch's own CPU wheel index via
+# `[tool.uv.sources]` + an explicit `[[tool.uv.index]]`, rather than
+# PyPI's default index, which only ever publishes the CUDA-bundled
+# build. `explicit = true` means this index is used only for packages
+# that opt in via `tool.uv.sources` (torch here), never as a general
+# extra index for every other dependency.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+ignore = [
+    "UP047",  # TypeVar-based generics are fine; PEP 695 syntax isn't required
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[[tool.mypy.overrides]]
+module = "celery.*"
+ignore_missing_imports = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["worker"]

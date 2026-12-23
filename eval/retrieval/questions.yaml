@@ -1,0 +1,224 @@
+# Phase 1 retrieval evaluation set: 30 questions, 10 per demo tenant,
+# each labelled with the expected source document and a substring
+# expected to appear in the matching chunk's heading path. Questions are
+# written against the real content in seed/docs/<tenant>/ -- not tuned
+# to the system afterwards (see docs/ARCHITECTURE.md "Phase 1:
+# Retrieval" / docs/DECISIONS.md P1-001 for how eval/retrieval/run_eval.py
+# uses this file).
+#
+# language: "en" (English), "hi-en" (Hinglish -- Hindi written in Latin
+# script, mixed with English), or "hi"/"gu" (Hindi/Gujarati script).
+
+questions:
+  # --- kapda-co (D2C clothing) ---
+  - id: kapda-1
+    tenant: kapda-co
+    language: en
+    query: "How many days do I have to request a refund?"
+    expected_document: refund-policy.pdf
+    expected_section_contains: Timeframe
+
+  - id: kapda-2
+    tenant: kapda-co
+    language: en
+    query: "What condition must a returned item be in to qualify for a refund?"
+    expected_document: refund-policy.pdf
+    expected_section_contains: Condition of items
+
+  - id: kapda-3
+    tenant: kapda-co
+    language: en
+    query: "How much longer do international returns take to process?"
+    expected_document: refund-policy.pdf
+    expected_section_contains: International returns
+
+  - id: kapda-4
+    tenant: kapda-co
+    language: en
+    query: "Which items can never be refunded?"
+    expected_document: refund-policy.pdf
+    expected_section_contains: Non-refundable items
+
+  - id: kapda-5
+    tenant: kapda-co
+    language: en
+    query: "Can I exchange an item in person at a store?"
+    expected_document: exchange-policy.docx
+    expected_section_contains: In-store exchanges
+
+  - id: kapda-6
+    tenant: kapda-co
+    language: en
+    query: "Is there a charge for exchanging an item more than once on the same order?"
+    expected_document: exchange-policy.docx
+    expected_section_contains: Exchange Shipping Costs
+
+  - id: kapda-7
+    tenant: kapda-co
+    language: en
+    query: "How long does standard shipping take to arrive?"
+    expected_document: shipping-policy.html
+    expected_section_contains: Standard Shipping
+
+  - id: kapda-8
+    tenant: kapda-co
+    language: en
+    query: "Do you ship orders to other countries?"
+    expected_document: shipping-policy.html
+    expected_section_contains: International Shipping
+
+  - id: kapda-9
+    tenant: kapda-co
+    language: gu
+    query: "મારું માપ કેવી રીતે લેવું?"
+    expected_document: sizing-guide.md
+    expected_section_contains: "ગુજરાતી"
+
+  - id: kapda-10
+    tenant: kapda-co
+    language: hi-en
+    query: "Kapda & Co mein refund kitne dinon mein milta hai?"
+    expected_document: exchange-policy.docx
+    expected_section_contains: "हिंदी"
+
+  # --- carefirst-clinic (outpatient clinic) ---
+  - id: carefirst-1
+    tenant: carefirst-clinic
+    language: en
+    query: "How can I book an appointment online?"
+    expected_document: appointments.pdf
+    expected_section_contains: Online booking
+
+  - id: carefirst-2
+    tenant: carefirst-clinic
+    language: en
+    query: "What should I bring with me to my appointment?"
+    expected_document: appointments.pdf
+    expected_section_contains: What to Bring
+
+  - id: carefirst-3
+    tenant: carefirst-clinic
+    language: en
+    query: "What happens if I cancel more than 24 hours in advance?"
+    expected_document: cancellations.docx
+    expected_section_contains: More than 24 hours notice
+
+  - id: carefirst-4
+    tenant: carefirst-clinic
+    language: en
+    query: "Is there a fee for cancelling less than 24 hours before my visit?"
+    expected_document: cancellations.docx
+    expected_section_contains: Less than 24 hours notice
+
+  - id: carefirst-5
+    tenant: carefirst-clinic
+    language: en
+    query: "What happens if I miss my appointment without cancelling it?"
+    expected_document: cancellations.docx
+    expected_section_contains: No-show Policy
+
+  - id: carefirst-6
+    tenant: carefirst-clinic
+    language: en
+    query: "How much does a general consultation cost?"
+    expected_document: fees.html
+    expected_section_contains: Consultation Fees
+
+  - id: carefirst-7
+    tenant: carefirst-clinic
+    language: en
+    query: "How much do routine lab tests cost?"
+    expected_document: fees.html
+    expected_section_contains: Lab tests
+
+  - id: carefirst-8
+    tenant: carefirst-clinic
+    language: en
+    query: "Can the assistant tell me what dosage of medication to take?"
+    expected_document: scope-of-advice.md
+    expected_section_contains: Medication changes or dosages
+
+  - id: carefirst-9
+    tenant: carefirst-clinic
+    language: en
+    query: "What should the assistant do if a patient describes a medical emergency?"
+    expected_document: scope-of-advice.md
+    expected_section_contains: Emergency situations
+
+  - id: carefirst-10
+    tenant: carefirst-clinic
+    language: hi-en
+    query: "Appointment ke liye kya documents laana hoga?"
+    expected_document: appointments.pdf
+    expected_section_contains: "हिंदी"
+
+  # --- quicklend (small-loan fintech) ---
+  - id: quicklend-1
+    tenant: quicklend
+    language: en
+    query: "What is the interest rate range for a personal loan?"
+    expected_document: loan-terms.pdf
+    expected_section_contains: Interest Rates
+
+  - id: quicklend-2
+    tenant: quicklend
+    language: en
+    query: "Is there a processing fee when a loan is disbursed?"
+    expected_document: loan-terms.pdf
+    expected_section_contains: Processing fee
+
+  - id: quicklend-3
+    tenant: quicklend
+    language: en
+    query: "What happens if my payment is more than 10 days late?"
+    expected_document: loan-terms.pdf
+    expected_section_contains: Late payment fees
+
+  - id: quicklend-4
+    tenant: quicklend
+    language: en
+    query: "What documents are required for KYC verification?"
+    expected_document: loan-terms.pdf
+    expected_section_contains: KYC requirements
+
+  - id: quicklend-5
+    tenant: quicklend
+    language: en
+    query: "How is my monthly EMI amount calculated?"
+    expected_document: emi-schedule.docx
+    expected_section_contains: EMI Calculation
+
+  - id: quicklend-6
+    tenant: quicklend
+    language: en
+    query: "Can I pay off my loan early?"
+    expected_document: emi-schedule.docx
+    expected_section_contains: Prepayment and Foreclosure
+
+  - id: quicklend-7
+    tenant: quicklend
+    language: en
+    query: "Is there a grace period before a late fee applies?"
+    expected_document: late-fees.html
+    expected_section_contains: Grace period
+
+  - id: quicklend-8
+    tenant: quicklend
+    language: en
+    query: "What happens if I am late on my payments several times?"
+    expected_document: late-fees.html
+    expected_section_contains: Repeated Late Payments
+
+  - id: quicklend-9
+    tenant: quicklend
+    language: en
+    query: "Will my personal data ever be sold to third parties?"
+    expected_document: kyc-privacy.md
+    expected_section_contains: Data Privacy and Sharing
+
+  - id: quicklend-10
+    tenant: quicklend
+    language: hi-en
+    query: "QuickLend mein late payment par kitna charge lagta hai?"
+    expected_document: emi-schedule.docx
+    expected_section_contains: "हिंदी"
