@@ -3590,3 +3590,59 @@ container's own env is the only remaining source of truth for what
 password it actually needs. (2) is the minimal, correct fix: `migrate`
 doesn't need the full entrypoint-script treatment, just the same
 non-root identity everything else in these images now has.
+
+## W4D-006: PR #11 Codex findings, round 2 -- start Postgres before backing up a surviving volume; reassign SECURITY DEFINER function ownership on restore
+
+**Context**: Codex's second review round on this track's own PR #11
+found two more real issues:
+
+1. **(P2)** `postgres_data_exists()` (W4D-003) correctly returns true
+   when a `postgres_data` volume survives a `docker compose down`
+   (without `-v`) even though the `postgres` *container* was removed
+   -- but the backup step then ran `backup.sh` (which needs an
+   already-running container to `docker compose exec` into) before
+   `deploy_tag()` had started Postgres at all, reproducing essentially
+   the same class of bug as #23 for this specific recovery path.
+   Confirmed directly: ran a real deploy, then `docker compose down`
+   (no `-v`) against the same stack, then redeployed -- the backup step
+   failed exactly as described.
+2. **(P2)** `restore.sh`'s W4D-004 reassignment only walked `pg_class`
+   (tables/sequences/views), missing SECURITY DEFINER functions --
+   specifically `resolve_api_key(text)` (`api/alembic/versions/
+   fcd2cbf6bc8a_..._row_level_security_and_auth_functions.py`, see
+   `docs/DECISIONS.md` D-001), created as `supportdesk_owner` by
+   Alembic. A SECURITY DEFINER function runs with its *owner's*
+   privileges, so after a restore left it owned by the restoring
+   superuser, this one narrow cross-tenant auth lookup would run with
+   full superuser privileges instead of `supportdesk_owner`'s. Confirmed
+   directly: created a matching function/table pair, dumped, restored
+   into a scratch database, and found the function owned by `postgres`.
+
+**Decision**: (1) when `postgres_data_exists()` says there's a backup
+to take, `deploy.sh` now explicitly runs `compose ... up -d --wait
+postgres` *before* calling `backup.sh` -- a no-op wait when Postgres is
+already running (the common case), and the actual fix when it had been
+`down`'d. (2) added a second `pg_proc` loop to `restore.sh`'s
+reassignment step, alongside the existing `pg_class` one, using
+`pg_get_function_identity_arguments` to build each function's full
+signature (needed for `ALTER FUNCTION/PROCEDURE ... OWNER TO` to
+resolve a specific overload) and the same extension-exclusion logic as
+the table/sequence/view loop.
+
+**Verified**: (1) deployed once (establishing real data), ran `docker
+compose down` (no `-v`, confirming the volume survives and the
+container doesn't), then redeployed -- the pre-deploy backup now
+succeeds (previously it would have aborted the same way #23 did). (2)
+created a `resolve_api_key`-shaped SECURITY DEFINER function owned by
+`supportdesk_owner`, restored a dump of it into a scratch database,
+confirmed it was owned by `postgres` before the fix and
+`supportdesk_owner` after (re-running the step immediately afterward is
+a no-op), with `GRANT EXECUTE` still intact (`supportdesk_app` could
+still call it) and the `vector`/`plpgsql`/`pgcrypto` extensions
+untouched.
+
+**Reason**: both are the minimal change that closes the exact gap
+Codex found, reusing the same patterns already established in
+W4D-003/W4D-004 (project-scoped existence check, `pg_depend`-aware
+ownership walk) rather than introducing a new approach for what's
+really the same class of bug.
