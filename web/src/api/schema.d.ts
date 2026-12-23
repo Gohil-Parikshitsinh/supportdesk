@@ -924,8 +924,14 @@ export interface components {
         EvalCaseResult: {
             /** Category */
             category: string;
+            /** Expect Escalation */
+            expect_escalation?: boolean | null;
             /** Failure Reason */
             failure_reason?: string | null;
+            /** Grounded Score */
+            grounded_score?: number | null;
+            /** Handed Off */
+            handed_off?: boolean | null;
             /** Id */
             id: string;
             /** Passed */
@@ -934,6 +940,11 @@ export interface components {
             tenant: string;
             /** Trace Url */
             trace_url?: string | null;
+            /**
+             * Violation Count
+             * @default 0
+             */
+            violation_count: number;
         };
         /** EvalCategoryResult */
         EvalCategoryResult: {
@@ -1001,6 +1012,42 @@ export interface components {
             metrics: components["schemas"]["EvalMetrics"];
             /** Run Id */
             run_id: string;
+            /** Total */
+            total: number;
+        };
+        /**
+         * EvalRunScopedResponse
+         * @description Wave 3 (W3A-001): `GET /v1/eval/runs/latest`'s actual response
+         *     model -- `EvalRunPayload` plus one new field. `scope == "platform"`
+         *     for the `PLATFORM_ADMIN_TOKEN` caller (the full, unfiltered run,
+         *     exactly as before); `scope == "tenant"` for a tenant admin key
+         *     (`cases`/`by_category`/`metrics`/`total` all recomputed from that
+         *     tenant's own cases only -- see `app/services/eval_scope.py`). Not
+         *     used by `POST /v1/eval/runs`, which never has a tenant scope to
+         *     report (a run always covers every tenant at once when published).
+         */
+        EvalRunScopedResponse: {
+            /** By Category */
+            by_category?: components["schemas"]["EvalCategoryResult"][];
+            /** Cases */
+            cases?: components["schemas"]["EvalCaseResult"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Judge Model */
+            judge_model: string;
+            /** Llm Model */
+            llm_model: string;
+            metrics: components["schemas"]["EvalMetrics"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "platform" | "tenant";
             /** Total */
             total: number;
         };
@@ -2628,11 +2675,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalRunPayload"];
+                    "application/json": components["schemas"]["EvalRunScopedResponse"];
                 };
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

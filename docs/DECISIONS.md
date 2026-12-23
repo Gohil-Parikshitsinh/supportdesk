@@ -2196,3 +2196,27 @@ well inside the first interval.
 this exact ambiguity was the user's actual failure mode -- pinning to
 an unambiguous loopback address and giving startup more slack can only
 help, never regress, a Docker healthcheck.
+
+## FIX-006: `web/src/api/schema.d.ts` was stale against `api/openapi.json`
+
+**Context**: CI's "schema.d.ts freshness" check on the `fix/local-run-
+polish` PR failed -- `web/src/api/schema.d.ts` didn't match
+`api/openapi.json`, missing the `EvalRunScopedResponse` type and a few
+new `EvalCaseResult` fields. Confirmed this predates this branch:
+`api/openapi.json` itself was last changed by `2a9ff18` ("Wave 3 Track
+A: tenant-scoped eval, ..."), already an ancestor of this branch's base
+commit (`7e45b3f`) -- Track A's PR updated `openapi.json` but its own
+`web/src/api/schema.d.ts` regeneration step was never run/committed.
+Not caused by, and unrelated to, any of this PR's six fix items.
+
+**Fixed**: ran `pnpm run gen:api` (`openapi-typescript
+../api/openapi.json -o src/api/schema.d.ts`) to regenerate the file;
+the diff is purely additive (new optional fields on `EvalCaseResult`,
+the new `EvalRunScopedResponse` type), `tsc -b` stays clean. Within
+scope (`web/`) and doesn't touch agent/retrieval/policy logic.
+
+**Reason**: safest option that actually turns this PR's CI green
+without touching anything outside the allowed edit paths -- regenerating
+a committed-but-generated file to match its already-correct source,
+rather than leaving an unrelated pre-existing CI failure blocking the
+merge.
