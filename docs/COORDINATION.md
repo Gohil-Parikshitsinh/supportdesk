@@ -1409,3 +1409,20 @@ noted for awareness, not worth another round.
 
 **Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
 needed. Merging into `integration`.
+
+## Merging Track B (now that Track A is merged)
+
+PR #7 became non-mergeable after Track A merged -- both appended their
+own section to `docs/DECISIONS.md` at the same point (no overlapping
+edits). Resolved in the `wave3-green-ui` worktree by merging
+`origin/integration` in: kept both tracks' sections in full, Track A's
+section first (ascending). Every other file (eval_runs.py, init.sql,
+worker/pyproject.toml, etc.) auto-merged cleanly -- Track B never
+touched backend files, so this was a pure incoming-change absorption.
+Re-verified after the merge: `tsc` clean, Vitest 42/42, Playwright+axe
+**33/33** (including the new portal-regression and route-coverage
+tests) -- all still green with Track A's changes present. Pushed the
+resolved merge commit to `wave3-green-ui` (`45fcf16`); PR #7 is now
+cleanly mergeable.
+
+**Merging PR #7 into `integration` with `--no-ff`.**
