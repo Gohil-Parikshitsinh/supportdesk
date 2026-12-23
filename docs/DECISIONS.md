@@ -3775,3 +3775,56 @@ rotated password (B) did not.
 instead of duplicating the `if` block keeps both paths behaving
 identically by construction rather than by two copies staying in
 sync.
+
+## W4D-010: PR #11 Codex finding, round 6 -- don't blindly restore a password across a genuinely split partial rollout
+
+**Context**: Codex's sixth review round found a gap in W4D-009's own
+fix: a partial rollout can leave *some* of `api`/`worker` recreated
+with the new password already baked in, alongside others never
+touched -- blindly restoring the pre-deploy password (W4D-009) would
+break whichever container *did* get recreated. Confirmed this is a
+real, reachable Docker Compose behavior, not a hypothetical: forcing
+one service in a multi-service `up -d` to hit a real port conflict at
+container *start* (after its image pull already succeeded) left one
+sibling service already `Up` while another sibling was only `Created`
+(interrupted by the failure) -- a genuine split, not an all-or-nothing
+outcome. (A pull-time failure, by contrast, *is* all-or-nothing --
+confirmed separately that Compose aborts before creating *any*
+container when an image can't be pulled at all.)
+
+**Decision**: `capture_running_password()` now takes a service name
+parameter (previously hardcoded to `api`). The restore step
+(renamed in spirit, still `restore_previous_passwords_if_captured()`)
+re-checks both `api`'s and `worker`'s *current*, post-failure embedded
+password rather than assuming every container still holds the
+pre-deploy one. Since both services get the exact same `${ENV_FILE}`
+snapshot from the one `up` invocation, a real recreation only ever
+produces two possible outcomes for the pair: both still hold the old
+password, or both now hold the identical new one -- never two
+different new values. If they still agree with each other (whichever
+value that is), Postgres is synced to that single, confirmed-shared
+value. If they disagree, this is a genuine split that no single
+`ALTER ROLE` can fix safely -- the function logs a specific warning
+naming the situation and pointing at `docs/RUNBOOK.md`, and leaves
+Postgres's password untouched rather than guessing.
+
+**Verified** the "agree" path end-to-end with a real `deploy.sh` run
+(rotated password + a port conflict that aborted the whole rollout
+before any container actually reached a running state -- both api and
+worker ended up agreeing on the *old* value, since neither was actually
+serving on the new one, and `deploy.sh` restored accordingly).
+Verified the "disagree" path by directly exercising the same function
+(extracted unchanged from `deploy.sh`) against a hand-constructed split
+state -- `api` independently recreated and actually running on the new
+password (with Postgres already synced to it), `worker` still running
+on the old one -- and confirmed it logs the warning and leaves
+Postgres's password on the new value (neither blindly reverted nor
+otherwise touched), verified directly against Postgres over the network
+both before and after the call.
+
+**Reason**: this closes the actual remaining gap in W4D-009 without
+pretending a bash script can safely auto-resolve every partial-rollout
+interleaving -- surfacing a genuine split loudly, rather than guessing
+and risking breaking whichever container happens to be the "wrong"
+guess, is the safer choice the existing `migrate`-failure paths already
+take elsewhere in this script (stop and report, don't guess).
