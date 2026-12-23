@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
-COMPOSE_FILE="docker-compose.prod.yml"
+COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 ENV_FILE="${ENV_FILE:-.env.prod}"
 STATE_FILE="${STATE_FILE:-${SCRIPT_DIR}/.last-deployed-tag}"
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-60}"
@@ -58,6 +58,15 @@ if [ ! -f "${ENV_FILE}" ]; then
     exit 1
 fi
 
+# W4D-003: needed in *this* shell (not just passed through to `docker
+# compose --env-file`) so sync_role_passwords() below can read
+# POSTGRES_OWNER_PASSWORD/POSTGRES_APP_PASSWORD itself -- same
+# `source`-the-env-file convention backup.sh/restore.sh already use.
+set -a
+# shellcheck source=/dev/null
+source "${ENV_FILE}"
+set +a
+
 DOMAIN_FROM_ENV="$(grep -E '^DOMAIN=' "${ENV_FILE}" | tail -1 | cut -d= -f2- || true)"
 DOMAIN="${DOMAIN_FROM_ENV:-localhost}"
 HEALTH_URL="https://${DOMAIN}/ready"
@@ -89,6 +98,67 @@ wait_for_health() {
     return 1
 }
 
+compose_project_name() {
+    # The project name `docker compose` itself resolves for
+    # ${COMPOSE_FILE}/${ENV_FILE} (COMPOSE_PROJECT_NAME if set, else a
+    # name derived from the current directory) -- `config` resolves and
+    # prints it even when nothing has ever been created or started yet.
+    compose "${NEW_TAG}" config --format json 2>/dev/null \
+        | grep -m1 '"name"' | sed -E 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/'
+}
+
+postgres_data_exists() {
+    # Codex finding #23 (PR #2): on a genuinely first deploy -- nothing
+    # pulled or created yet -- the old unconditional backup step below
+    # ran `backup.sh`, which `docker compose exec`s into a running
+    # `postgres` container that doesn't exist yet, breaking the very
+    # first deploy outright (confirmed by actually running deploy.sh
+    # against a brand-new environment below). True ("there's already a
+    # database to protect") if a `postgres` container has ever been
+    # created for this stack -- `ps -aq` lists stopped ones too, not
+    # just running -- or its named volume already holds data from a
+    # prior deploy. Both false only on a first deploy. The volume check
+    # is scoped to this project's own name, not just the "postgres_data"
+    # volume *key* -- docker compose's volume label only names the key,
+    # not the project, and multiple unrelated compose projects/hosts can
+    # each have their own same-keyed volume (found by actually running
+    # this against a host with more than one supportdesk-like project's
+    # volumes present and seeing an unscoped filter match the wrong
+    # one).
+    if [ -n "$(compose "${NEW_TAG}" ps -aq postgres 2>/dev/null)" ]; then
+        return 0
+    fi
+    local project
+    project="$(compose_project_name)"
+    if [ -n "${project}" ] && [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=${project}" --filter "label=com.docker.compose.volume=postgres_data" 2>/dev/null)" ]; then
+        return 0
+    fi
+    return 1
+}
+
+sync_role_passwords() {
+    local tag="$1"
+    # Codex finding #26 (PR #8): infra/postgres/init.sql's own ALTER
+    # ROLE statements only ever run via Postgres's
+    # docker-entrypoint-initdb.d mechanism, which Postgres itself only
+    # invokes against a brand-new, empty data directory -- never again
+    # once the volume already holds data. A rotated
+    # POSTGRES_OWNER_PASSWORD/POSTGRES_APP_PASSWORD in ${ENV_FILE}
+    # therefore has *no effect* on an existing deploy's volume
+    # (confirmed by actually restarting a real postgres container with
+    # a new password against its existing volume and finding the old
+    # password still the only one that works -- see docs/RUNBOOK.md).
+    # Re-apply both passwords here, unconditionally, on every single
+    # deploy (first or upgrade alike) -- idempotent, and the only place
+    # a rotated password in ${ENV_FILE} ever actually takes effect on
+    # an existing volume. Runs before `migrate` below: migrate connects
+    # using DATABASE_OWNER_URL, built from these same env vars, so the
+    # role's real password has to already match before it does.
+    log "Syncing supportdesk_owner/supportdesk_app role passwords from ${ENV_FILE}..."
+    compose "${tag}" exec -T postgres psql -U "${POSTGRES_SUPERUSER:-postgres}" -d "${POSTGRES_DB:-supportdesk}" -v ON_ERROR_STOP=1 -c \
+        "ALTER ROLE \"${POSTGRES_OWNER_USER:-supportdesk_owner}\" WITH PASSWORD '${POSTGRES_OWNER_PASSWORD}'; ALTER ROLE \"${POSTGRES_APP_USER:-supportdesk_app}\" WITH PASSWORD '${POSTGRES_APP_PASSWORD}';"
+}
+
 deploy_tag() {
     local tag="$1"
     log "Deploying IMAGE_TAG=${tag}..."
@@ -97,6 +167,9 @@ deploy_tag() {
     # to ghcr.io) -- this lets a real tag pull normally while a
     # locally-built-and-tagged image is used as-is without erroring.
     compose "${tag}" pull --ignore-buildable 2>/dev/null || true
+    log "Starting postgres..."
+    compose "${tag}" up -d --wait postgres
+    sync_role_passwords "${tag}"
     log "Running migrations (one-shot 'migrate' job)..."
     if ! compose "${tag}" run --rm migrate; then
         log "Migration FAILED for ${tag} -- not touching running containers."
@@ -109,10 +182,14 @@ deploy_tag() {
 log "Current tag on record: ${PREVIOUS_TAG:-<none>}"
 
 if [ "${SKIP_BACKUP}" = false ] && [ -x "${SCRIPT_DIR}/backup.sh" ]; then
-    log "Taking a pre-deploy backup..."
-    if ! "${SCRIPT_DIR}/backup.sh"; then
-        log "Backup failed -- aborting deploy before touching anything."
-        exit 1
+    if postgres_data_exists; then
+        log "Taking a pre-deploy backup..."
+        if ! "${SCRIPT_DIR}/backup.sh"; then
+            log "Backup failed -- aborting deploy before touching anything."
+            exit 1
+        fi
+    else
+        log "No existing postgres container or data volume found -- this looks like the first deploy (nothing to back up yet); skipping the pre-deploy backup."
     fi
 fi
 
