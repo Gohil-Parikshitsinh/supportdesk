@@ -227,6 +227,19 @@ log "Current tag on record: ${PREVIOUS_TAG:-<none>}"
 
 if [ "${SKIP_BACKUP}" = false ] && [ -x "${SCRIPT_DIR}/backup.sh" ]; then
     if postgres_data_exists; then
+        # Codex finding on this PR (round 2): if the stack was previously
+        # taken down with `docker compose down` (no `-v`), the named
+        # `postgres_data` volume survives but the `postgres` *container*
+        # does not -- postgres_data_exists() above correctly says "yes,
+        # there's data" (it checks the volume too, not just the
+        # container), but backup.sh's own `docker compose exec` needs an
+        # already-running container, and at this point in the script
+        # nothing has started postgres yet. Explicitly (re)start it
+        # against that existing volume first -- a no-op wait if it's
+        # already running (the common case), and recovers the "stack
+        # was `down`'d" case instead of failing the same way #23 did.
+        log "Starting postgres (its data already exists) so it can be backed up..."
+        compose "${NEW_TAG}" up -d --wait postgres
         log "Taking a pre-deploy backup..."
         if ! "${SCRIPT_DIR}/backup.sh"; then
             log "Backup failed -- aborting deploy before touching anything."

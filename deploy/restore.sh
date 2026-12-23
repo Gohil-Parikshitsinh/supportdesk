@@ -99,6 +99,22 @@ dc exec -T postgres pg_restore -U "${POSTGRES_SUPERUSER}" -d "${TARGET_DB}" --no
 # checking a table's index owner before/after) -- no separate `ALTER
 # INDEX ... OWNER TO` is needed, and isn't valid syntax besides.
 # Idempotent: re-running is a no-op once ownership already matches.
+# Codex finding (PR #11, round 2): this originally only walked
+# pg_class, missing SECURITY DEFINER functions like
+# `resolve_api_key(text)` (api/alembic/versions/
+# fcd2cbf6bc8a_..._row_level_security_and_auth_functions.py, see
+# docs/DECISIONS.md D-001) -- created as `supportdesk_owner` by
+# Alembic, but left owned by the restoring superuser after
+# `pg_restore --no-owner` like everything else, which matters
+# specifically *because* it's SECURITY DEFINER: it runs with its
+# *owner's* privileges, so a restored database would run this one
+# narrow cross-tenant auth lookup with full superuser privileges
+# instead of supportdesk_owner's (BYPASSRLS, but otherwise
+# unprivileged) ones. Added a second loop over pg_proc, same
+# extension-exclusion logic, using `pg_get_function_identity_arguments`
+# to build each function/procedure's full signature (needed for
+# `ALTER FUNCTION/PROCEDURE ... OWNER TO` to resolve a specific
+# overload unambiguously).
 # (Plain bash interpolation of the two role names below, not psql's own
 # `-v`/`:'var'` substitution -- confirmed by actually trying `-v
 # restoring_role=... -c "... :'restoring_role' ..."` against a real
@@ -132,6 +148,25 @@ BEGIN
             EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', r.nspname, r.relname, '${OWNER_ROLE}');
         ELSIF r.relkind = 'm' THEN
             EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', r.nspname, r.relname, '${OWNER_ROLE}');
+        END IF;
+    END LOOP;
+
+    FOR r IN
+        SELECT p.oid, n.nspname, p.proname, p.prokind,
+               pg_get_function_identity_arguments(p.oid) AS args
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE pg_get_userbyid(p.proowner) = '${POSTGRES_SUPERUSER}'
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.objid = p.oid AND d.deptype = 'e'
+          )
+    LOOP
+        IF r.prokind = 'p' THEN
+            EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', r.nspname, r.proname, r.args, '${OWNER_ROLE}');
+        ELSE
+            EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', r.nspname, r.proname, r.args, '${OWNER_ROLE}');
         END IF;
     END LOOP;
 END
