@@ -4,6 +4,7 @@ import type { ActionCall, AgentEvent, Citation, ServerWSMessage } from '@/api/pe
 import { authHeader } from '@/api/client'
 import { mocksEnabledFor } from '@/lib/mockFlags'
 import { MockChatSocket, type ChatSocketLike } from '@/lib/mockChatSocket'
+import { resolveWsBaseUrl } from '@/lib/apiBase'
 
 export interface PlaygroundMessage {
   id: string
@@ -22,11 +23,12 @@ interface ChatSocketState {
   sendMessage: (content: string) => void
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
-
 function createSocket(conversationId: string | undefined): ChatSocketLike {
   if (mocksEnabledFor('CONVERSATIONS')) return new MockChatSocket()
-  const wsUrl = new URL('/v1/chat/ws', API_BASE_URL.replace(/^http/, 'ws'))
+  // W4C-001: resolve against window.location.origin (as ws:/wss:) when
+  // the configured base is empty/unset, rather than throwing on
+  // `new URL(path, '')`.
+  const wsUrl = new URL('/v1/chat/ws', resolveWsBaseUrl())
   if (conversationId) wsUrl.searchParams.set('conversation_id', conversationId)
   const token = authHeader().Authorization
   if (token) wsUrl.searchParams.set('key', token.replace('Bearer ', ''))

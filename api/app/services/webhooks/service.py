@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.celery_client import enqueue_deliver_webhook
+from app.core.celery_client import enqueue_deliver_webhook, run_after_commit
 from app.models.webhook_delivery import WebhookDelivery
 from app.models.webhook_endpoint import WebhookEndpoint
 from app.services.secrets.crypto import encrypt
@@ -98,13 +98,21 @@ async def _dispatch(
     )
     session.add(delivery)
     await session.flush()
-    enqueue_deliver_webhook(
-        tenant_id=str(tenant_id),
-        delivery_id=str(delivery.id),
-        endpoint_id=str(endpoint.id),
-        event=event,
-        payload=envelope,
-        attempt=1,
+    # W4A-003: enqueue only after this transaction actually commits --
+    # see `run_after_commit`'s own docstring for why (a worker that
+    # dequeues immediately must never race the row it needs to read).
+    delivery_id = str(delivery.id)
+    endpoint_id = str(endpoint.id)
+    run_after_commit(
+        session,
+        lambda: enqueue_deliver_webhook(
+            tenant_id=str(tenant_id),
+            delivery_id=delivery_id,
+            endpoint_id=endpoint_id,
+            event=event,
+            payload=envelope,
+            attempt=1,
+        ),
     )
     return delivery
 

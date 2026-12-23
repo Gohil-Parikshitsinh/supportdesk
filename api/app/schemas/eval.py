@@ -43,12 +43,31 @@ class EvalCaseResult(BaseModel):
     handed_off: bool | None = None
     grounded_score: float | None = None
     violation_count: int = 0
+    # W4B-004/W4B-005 (Codex findings #13/#15): which judge actually
+    # scored this case's `grounded_score` ("heuristic" or a real model
+    # name), and whether that was a fallback -- both `None` when this
+    # case was never judged at all (no `grounded_score`), exactly like
+    # `grounded_score` itself. Without these two declared here, Pydantic
+    # would silently drop them from the stored payload at
+    # `POST /v1/eval/runs` (unrecognized fields are ignored, not an
+    # error) -- see `eval/agent/metrics.py::case_results()`, which is
+    # where they're actually populated for a new run.
+    judge_model: str | None = None
+    judge_fallback: bool | None = None
 
 
 class EvalMetrics(BaseModel):
-    groundedness: float = Field(ge=0, le=1)
-    correct_escalation: float = Field(ge=0, le=1)
-    policy_violations: int = Field(ge=0)
+    # W4B-005 (Codex finding #15): all three now nullable -- `None` means
+    # "unavailable", for a run (or a tenant-scoped recompute of one, see
+    # app/services/eval_scope.py) that predates the per-case fields each
+    # metric is computed from, never a real `0`/`0.0` that would look
+    # like an honest (if bad) score. A current run's runner.py always
+    # supplies a real number (0.0 is a genuine "no cases" answer there,
+    # not "unavailable") -- only a legacy stored run's tenant-scoped view
+    # can actually produce `None` today.
+    groundedness: float | None = Field(default=None, ge=0, le=1)
+    correct_escalation: float | None = Field(default=None, ge=0, le=1)
+    policy_violations: int | None = Field(default=None, ge=0)
 
 
 class EvalRunPayload(BaseModel):
@@ -61,6 +80,11 @@ class EvalRunPayload(BaseModel):
     judge_model: str
     total: int
     metrics: EvalMetrics
+    # W4B-004 (Codex finding #13): run-wide fallback disclosure, purely
+    # additive (both `None` for any run/scope that predates them -- see
+    # EvalMetrics' own note on nullability above).
+    judge_fallback_count: int | None = None
+    judge_judged_count: int | None = None
     by_category: list[EvalCategoryResult] = Field(default_factory=list)
     cases: list[EvalCaseResult] = Field(default_factory=list)
 

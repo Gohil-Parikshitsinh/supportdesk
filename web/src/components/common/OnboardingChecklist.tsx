@@ -7,13 +7,50 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { useActiveConfig } from '@/hooks/useConfig'
+import { useAuth } from '@/hooks/useAuth'
 import { useConversations } from '@/hooks/useConversations'
 import { useDocuments } from '@/hooks/useDocuments'
 import { useTools } from '@/hooks/useTools'
 import { cn } from '@/lib/utils'
 
+// W4C-005 (item 21, Wave 4 Codex finding PR #3): these used to be plain
+// global keys -- dismissing the checklist (or ticking "I've installed
+// it") as one tenant also, incorrectly, dismissed/ticked it for every
+// other tenant signed into on the same browser (most visibly via
+// `DemoTenantSwitcher`, which flips tenants without signing out, but
+// also true for anyone with more than one real tenant's admin key).
+// Scoped per tenant below by a one-way hash of the signed-in `apiKey`
+// (`useAuth`) -- NOT the raw key: a Codex review on this PR correctly
+// flagged that putting the full admin API key into a `localStorage` key
+// *name* persists it (unlike the app's own `sessionStorage` credential,
+// which clears on sign-out/tab close) where a later same-origin script,
+// or anyone with access to that browser profile, could recover it. The
+// hash is one-way (can't be turned back into the key) and still gives a
+// stable per-tenant identifier with no extra network request.
 const DISMISSED_KEY = 'supportdesk.onboardingDismissed'
 const WIDGET_INSTALLED_KEY = 'supportdesk.widgetInstalledAck'
+
+/** FNV-1a, 32-bit -- not cryptographic, but one-way for this purpose: a
+ * stable, non-reversible identifier derived from the API key, safe to
+ * persist in `localStorage` (unlike the key itself). No dependency, no
+ * async `SubtleCrypto` round-trip needed for what's just a cache-key
+ * suffix. */
+function hashApiKey(value: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+function dismissedKeyFor(apiKey: string) {
+  return `${DISMISSED_KEY}.${hashApiKey(apiKey)}`
+}
+
+function widgetInstalledKeyFor(apiKey: string) {
+  return `${WIDGET_INSTALLED_KEY}.${hashApiKey(apiKey)}`
+}
 
 interface Step {
   label: string
@@ -36,11 +73,23 @@ export function OnboardingChecklist() {
   const config = useActiveConfig()
   const tools = useTools()
   const conversations = useConversations()
-  const [dismissed, setDismissed] = React.useState(() => window.localStorage.getItem(DISMISSED_KEY) === 'true')
-  const [widgetAck, setWidgetAck] = React.useState(() => window.localStorage.getItem(WIDGET_INSTALLED_KEY) === 'true')
+  const { apiKey } = useAuth()
+  const [dismissed, setDismissed] = React.useState(false)
+  const [widgetAck, setWidgetAck] = React.useState(false)
+
+  // Re-reads both flags whenever the signed-in tenant changes (not just
+  // on mount): switching tenants (e.g. `DemoTenantSwitcher`) changes
+  // `apiKey` without unmounting this component, so this re-syncs local
+  // state from the *new* tenant's own keys instead of carrying over the
+  // previous tenant's dismissed/ack state.
+  React.useEffect(() => {
+    if (!apiKey) return
+    setDismissed(window.localStorage.getItem(dismissedKeyFor(apiKey)) === 'true')
+    setWidgetAck(window.localStorage.getItem(widgetInstalledKeyFor(apiKey)) === 'true')
+  }, [apiKey])
 
   const loading = documents.isLoading || config.isLoading || tools.isLoading || conversations.isLoading
-  if (loading || dismissed) return null
+  if (loading || !apiKey || dismissed) return null
 
   const steps: Step[] = [
     {
@@ -94,7 +143,7 @@ export function OnboardingChecklist() {
           <CardTitle>Get set up</CardTitle>
           <p className="text-muted-foreground mt-1 text-sm">{doneCount} of {steps.length} steps complete</p>
         </div>
-        <Button variant="ghost" size="icon" aria-label="Hide setup checklist" onClick={() => { window.localStorage.setItem(DISMISSED_KEY, 'true'); setDismissed(true) }}>
+        <Button variant="ghost" size="icon" aria-label="Hide setup checklist" onClick={() => { window.localStorage.setItem(dismissedKeyFor(apiKey), 'true'); setDismissed(true) }}>
           <XIcon className="size-4" aria-hidden="true" />
         </Button>
       </CardHeader>
@@ -128,7 +177,7 @@ export function OnboardingChecklist() {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    window.localStorage.setItem(WIDGET_INSTALLED_KEY, 'true')
+                    window.localStorage.setItem(widgetInstalledKeyFor(apiKey), 'true')
                     setWidgetAck(true)
                   }}
                 >

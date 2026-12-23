@@ -1,24 +1,41 @@
-import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import * as React from 'react'
 
 import type { HandoffItem, HandoffListResponse, HandoffReplyResponse, HandoffStatus, HandoffWSEvent } from '@/api/pending'
 import { getStoredApiKey } from '@/api/client'
 import { pendingRequest } from '@/api/pendingClient'
+import { resolveWsBaseUrl } from '@/lib/apiBase'
 
 function handoffsKey(status?: HandoffStatus) {
   return ['handoffs', status ?? 'all'] as const
 }
 
+const HANDOFFS_PAGE_SIZE = 100
+
 /** Polling is the safety net under the WebSocket (`useHandoffsLiveSocket`
  * below): if the socket is down for any reason the queue is still never
- * more than a few seconds stale, and nothing silently goes quiet. */
+ * more than a few seconds stale, and nothing silently goes quiet.
+ *
+ * W4C-004 (item 20, Wave 4 Codex finding PR #3): `GET /v1/handoffs`
+ * returns a `next_cursor` (`docs/CONTRACTS.md`), but this used to be a
+ * plain `useQuery` that read only `page.items` and threw `next_cursor`
+ * away entirely -- a tenant with more than `HANDOFFS_PAGE_SIZE` handoffs
+ * (in a given status) would silently never see the rest. Now a real
+ * `useInfiniteQuery`: `select` flattens every fetched page's `items`
+ * into a single array, so every existing caller's `.data` keeps working
+ * unchanged as a plain `HandoffItem[]`; `fetchNextPage`/`hasNextPage`
+ * are additionally available for callers (see `HandoffsPage`'s "Load
+ * more" button) that want to page further. */
 export function useHandoffQueue(status?: HandoffStatus) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: handoffsKey(status),
-    queryFn: async () => {
-      const page = await pendingRequest<HandoffListResponse>('/v1/handoffs', { query: { status, limit: 100 } })
-      return page.items
-    },
+    queryFn: ({ pageParam }) =>
+      pendingRequest<HandoffListResponse>('/v1/handoffs', {
+        query: { status, limit: HANDOFFS_PAGE_SIZE, cursor: pageParam },
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    select: (data) => data.pages.flatMap((page) => page.items),
     refetchInterval: 15_000,
   })
 }
@@ -69,11 +86,6 @@ export function useAgentName(): [string, (name: string) => void] {
   return [name, update]
 }
 
-function wsBaseUrl(): string {
-  const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
-  return apiBase.replace(/^http/, 'ws')
-}
-
 export type SocketStatus = 'connecting' | 'open' | 'closed'
 
 /** Live updates for the handoff inbox: connects to `WS /v1/handoffs/ws`
@@ -100,7 +112,7 @@ export function useHandoffsLiveSocket(onEvent: (event: HandoffWSEvent) => void) 
       const key = getStoredApiKey()
       if (!key) return
       setStatus('connecting')
-      const url = new URL('/v1/handoffs/ws', wsBaseUrl())
+      const url = new URL('/v1/handoffs/ws', resolveWsBaseUrl())
       url.searchParams.set('key', key)
       socket = new WebSocket(url)
 

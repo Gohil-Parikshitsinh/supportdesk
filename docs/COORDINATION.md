@@ -1549,3 +1549,142 @@ a reachable torch index), building+running `worker` and re-running
 `make seed` should let ingestion complete and citations appear; this
 could not be confirmed in this sandbox and needs to be checked where
 `worker` can actually build.
+
+# Wave 4 (Codex PR-review fixes + real-LLM bug)
+
+Starting point: `main` at `07e37ee` (tag `v0.1.0`). `integration` is
+retired as of this wave; every track branches from `main` and opens its
+PR into `main` directly. Preflight on `main`, fresh volumes: `ruff`/
+`mypy` (api + worker) clean, `alembic upgrade head` single clean head
+through `e5c5d9561841`, `pytest -q` **325 passed**, `tsc`/`lint` (web)
+clean, Vitest **43/43**, Playwright+axe **34/34**, `docker compose down
+-v` + rebuild+up of every service except `worker` (blocked in this
+sandbox by `download-r2.pytorch.org`, as recorded in the
+`fix/local-run-polish` entry above) -- all healthy, `make seed` (DB/Redis
+URLs overridden to `localhost` for the host-run script) -- 1 tenant
+created for this spot-check, documents uploaded. No regressions found;
+proceeding to launch the four Wave 4 tracks.
+
+## Wave 4 findings (26 open + 1 real-LLM bug), tracked here as work lands
+
+| # | Finding | Track | Status |
+|---|---|---|---|
+| Bug | Real-LLM reply is raw `{"confidence": 1.0}` JSON (graph.py plan_node, CONFIDENCE_SCHEMA) | A | pending |
+| 1 | customer_ref caller-supplied, trusted for ownership (chat.py ~165) | A | pending |
+| 2 | SSRF: tool client doesn't validate servers URL (services/tools/client.py ~94) | A | pending |
+| 3 | Webhook/ingestion enqueued before commit | A | pending |
+| 4 | PII reaches LLM via InjectionDetector.score() on raw text (guardrails/service.py ~93) | A | pending |
+| 5 | Token usage over-counts across turns (graph.py ~214) | A | pending |
+| 6 | Vault index allocation race (guardrails/vault.py ~66) | A | pending |
+| 7 | Handoff claim race (handoff/service.py ~232) | A | pending |
+| 8 | Handoff pagination skips rows (handoff/service.py ~203) | A | pending |
+| 9 | Grounding judge accepts partial claim lists (guardrails/grounding.py ~139) | A | pending |
+| 10 | Eval metrics.py: non-normal cases pass on escalation/actions/must_not_contain alone | B | pending |
+| 11 | Eval judge.py: factual answers w/o sources must not score grounded | B | pending |
+| 12 | Eval runner.py: judge needs cited chunk text, not labels | B | pending |
+| 13 | Eval judge.py: record heuristic fallback, never label it with the model name | B | pending |
+| 14 | Eval runner.py `--resume` loses completed outcomes | B | pending |
+| 15 | eval_scope.py: older runs w/o per-case fields must show "unavailable" | B | pending |
+| 16 | Empty VITE_API_BASE_URL throws `new URL(path, '')` | C | pending |
+| 17 | HandoffsPage: Claim/Resolve hidden below `lg` | C | pending |
+| 18 | Eval page "Platform" option always fails for tenant admins | C | pending |
+| 19 | Demo tenant switcher keeps previous tenant's cached queries | C | pending |
+| 20 | useHandoffs ignores `next_cursor` | C | pending |
+| 21 | OnboardingChecklist localStorage keys are browser-wide | C | pending |
+| 22 | Eval mock's correct_escalation computed from all categories | C | pending |
+| 23 | deploy.sh runs backup.sh before Postgres exists on first deploy | D | pending |
+| 24 | Root-owned documents volume breaks non-root images on upgrade | D | pending |
+| 25 | restore.sh: `--no-owner` restored objects not reassigned | D | pending |
+| 26 | Role password changes don't apply to existing Postgres volume | D | pending |
+
+Already resolved on `main` (to be verified only, no code change expected):
+uv.lock CPU-torch regeneration (PR #8), tenant-admin eval 401 (PR #5,
+fixed by wave-3 tenant-scoped eval).
+
+## Wave 4 track reviews
+
+### Track C (`w4c-web`, PR #12): **APPROVE**, round 1
+
+See `docs/reviews/w4c-review.md` for the full review. Summary: all 7
+items (16-22) fixed with genuine fail-then-pass tests (spot-checked one
+myself independently), scope clean (web/ + docs/DECISIONS.md only),
+independently re-verified 63/63 Vitest + 35/35 Playwright+axe in a
+fresh worktree. Codex left 2 findings on PR #12: 1 valid (raw API key
+in a localStorage key name) fixed by the track with its own test
+(W4C-007), 1 valid-but-out-of-scope (handoff pagination cursor --
+that's Track A's item 8, `api/app/handoff/service.py`) correctly
+rebutted rather than fixed outside track C's file scope. CI green (all
+4 checks). Queued for merge after Track A and Track B (merge order
+A -> B -> C -> D).
+
+### Track A (`w4a-agent-security`, PR #14): **APPROVE**, round 1
+
+See `docs/reviews/w4a-review.md` for the full review. Summary: the
+real-LLM JSON-leak bug and all 9 Codex findings (items 1-9) fixed, each
+independently re-verified by me -- for the 4 security items (1-4) I did
+not take the track's word for it: I reverted each fix file to `main` in
+a side-by-side worktree and re-ran the exact attack test myself,
+confirming it genuinely fails pre-fix and passes post-fix for every one
+(customer-identity escalation bypass, SSRF private-host call, PII
+reaching the injection classifier). Also independently ran the master
+prompt's own required check: a scripted `FakeLLM(realistic=True)` turn
+confirms the user-visible reply is plain text, never raw JSON. Full
+suite independently re-run in a fresh worktree: ruff/mypy clean, single
+alembic head, 349/349 pytest. Codex left 3 findings on PR #14, all
+valid, all fixed by the track before my review (DNS-rebinding pin, prod
+allowlist default, Anthropic tool-name collision). I found CI's `web`
+job red (stale `schema.d.ts` from the new customer-tokens endpoint --
+the same class of issue as the prior wave's FIX-006) and fixed it
+directly myself (commit `db4d5db`, mechanical `pnpm run gen:api`
+regeneration, not a feature-code fix round) rather than send it back as
+a blocking finding. CI green after. Queued for merge, first in order
+(A -> B -> C -> D).
+
+### Track D (`w4d-infra`, PR #11): **APPROVE**, round 1
+
+See `docs/reviews/w4d-review.md` for the full review. Summary: all 4
+items (23-26) fixed; I independently reproduced the two most
+correctness-critical mechanisms myself rather than relying on the
+track's own account -- a full real `pg_dump`/`pg_restore --no-owner`
+round-trip against a freshly-migrated scratch database confirmed
+restore.sh's ownership-reassignment SQL correctly reassigns every
+table, the SECURITY DEFINER `resolve_api_key` function, and all 4
+custom enums to `supportdesk_owner` (while correctly leaving the
+pgvector extension's own functions alone), is idempotent on a second
+run; and the non-root entrypoint's chown-then-setpriv privilege-drop
+genuinely fixes a root-owned `/data/documents` volume and still works
+as a no-op on an already-correct one. Also independently confirmed
+password rotation actually takes effect via a real `ALTER ROLE` against
+TCP auth (catching and correcting a methodology error in my own first
+attempt, which used a local Unix-socket connection that bypasses
+password auth entirely). `docs/DECISIONS.md` confirmed fully
+append-only (0 deletions) despite being the largest of the four
+tracks' additions (509 lines, 11 W4D- entries covering the 4 original
+items plus 8 Codex review rounds on the PR itself). CI green (all 4
+checks) on the PR's actual HEAD commit; every one of Codex's 10
+findings across those 8 rounds fixed with evidence, 2 of Codex's own
+stated *rationales* correctly pushed back on (while still implementing
+the underlying fix). Queued for merge, last in order
+(A -> B -> C -> D).
+
+### Track B (`w4b-eval`, PR #13): **APPROVE**, round 1
+
+See `docs/reviews/w4b-review.md` for the full review. Summary: all 6
+items (10-15) fixed, each independently re-verified by me (full
+suites: 336/336 api pytest, 48/48 eval pytest, ruff/mypy clean; spot-
+checked item 11's fail-then-pass myself; read the chunk-fetch endpoint
+and confirmed it follows this codebase's existing RLS tenant-isolation
+pattern, not a new boundary). `docs/DECISIONS.md`/`docs/CONTRACTS.md`
+confirmed append-only (0 deletions) despite 555 new lines across 18
+W4B- entries (6 items + 6 Codex review rounds, all fixed with
+evidence). Found and fixed the same class of CI-blocking stale-
+`schema.d.ts` issue as Track A (commit `2985d28`, mechanical
+regeneration, not a fix round). Codex's review quota is exhausted for
+this session (confirmed directly via the PR's persistent summary
+comment: "You have reached your Codex usage limits for code reviews",
+the same response on 5 consecutive trigger attempts spanning both the
+track's own and mine) -- a hard cap, not a transient failure, so I
+stopped retrying and compensated with a more thorough manual read of
+the one content commit (the round-6 claim-peeling rework) that never
+got an automated second opinion. Queued for merge, second in order
+(A -> B -> C -> D).

@@ -62,6 +62,39 @@ async def test_judge_ignores_non_factual_claims_entirely() -> None:
     assert result.unsupported_claims == []
 
 
+async def test_partial_claim_list_falls_back_rather_than_passing_uncovered_sentences() -> None:
+    """W4A-009: the judge's `claims` list must cover *every* sentence --
+    a partial list (here: the judge only returned a verdict for sentence
+    0, silently skipping sentences 1 and 2) must never be scored as if
+    the missing sentences were implicitly "supported". Pre-fix, `score`
+    was computed only over the claims actually returned (1/1 = 1.0 here,
+    `supported=True`) even though two whole sentences were never
+    evaluated at all; the fix falls back to the independent regex
+    heuristic instead of trusting an incomplete verdict."""
+    llm = FakeLLM(
+        rules=[
+            FakeLLMRule(
+                pattern=_GROUND_MARKER,
+                parsed={
+                    "claims": [
+                        {"index": 0, "is_factual_claim": True, "supported": True},
+                        # Sentences 1 and 2 are never mentioned at all.
+                    ]
+                },
+            )
+        ]
+    )
+    judge = GroundingJudge(llm)
+    answer = (
+        "Refunds are processed within 7 days [1]. The sky is blue. "
+        "Also the sky is green."
+    )
+    result = await judge.check(answer, ["Refund Policy"])
+    assert result.supported is False
+    assert "The sky is blue." in result.unsupported_claims
+    assert "Also the sky is green." in result.unsupported_claims
+
+
 async def test_malformed_judge_response_falls_back_to_citation_marker_regex() -> None:
     llm = FakeLLM()  # default rule's parsed has no "claims" key at all
     judge = GroundingJudge(llm)
