@@ -41,10 +41,43 @@ fix_documents_ownership_and_drop_privileges() {
         chown -R 10001:10001 /data/documents
     fi
 
+    # W4D-012 (Track D fix round 1 -- a real `docker compose up`
+    # regression found post-merge, not caught by this function's own
+    # isolated chown/write smoke test): `setpriv` drops uid/gid but
+    # never touches `$HOME`, which stays `/root` (inherited from this
+    # root context, since neither Dockerfile stage sets a static `USER`
+    # any more). asyncpg's connection setup
+    # (`_parse_connect_dsn_and_args`/`_dot_postgresql_path`) always
+    # probes `$HOME/.postgresql/postgresql.key` for an optional client
+    # cert, via `pathlib.Path.exists()` -- which does NOT swallow
+    # `PermissionError` the way it swallows `FileNotFoundError` (traced
+    # directly into `pathlib`'s own `exists()`/`_ignore_error`, and
+    # reproduced directly: `Path('/root/.postgresql/x').exists()` as a
+    # non-root, non-member uid raises `PermissionError` outright,
+    # because `/root` itself is mode 700 and owned by root -- the uid
+    # can't even `stat` past it). With `$HOME` still `/root`, this
+    # crashes the API container on every single startup, before it
+    # ever attempts to connect to Postgres, confirmed by actually
+    # bringing up a real `api` container this way.
+    #
+    # Point `$HOME` at a path that simply doesn't exist instead:
+    # `Path.exists()` returns `False` cleanly for a missing path (no
+    # exception at all, confirmed the same way) -- there is no actual
+    # need for this directory to exist, since nothing under the
+    # dropped-privilege uid ever needs to write there. `/nonexistent`
+    # is the conventional name for exactly this (e.g. Debian's own
+    # `nobody`/system accounts use it) -- no directory to create, ship,
+    # or keep writable in the image.
+    export HOME=/nonexistent
+
     # Re-exec this same script (same argv) as the non-root app user.
     # `setpriv` (util-linux, already present in this base image -- no
     # extra package needed) drops both uid and gid and initializes
     # supplementary groups; everything after this call in the calling
-    # script runs as uid/gid 10001.
+    # script runs as uid/gid 10001. `exec` (both here and in the final
+    # `exec "$@"` at the bottom of each caller) carries this shell's
+    # exported environment, including the `HOME` just set above,
+    # forward into the replaced process -- confirmed directly against
+    # a real container.
     exec setpriv --reuid=10001 --regid=10001 --init-groups "$0" "$@"
 }

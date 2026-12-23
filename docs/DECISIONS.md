@@ -3872,3 +3872,64 @@ password is left on the new value rather than guessed at.
 assuming a single, specific service's state tells the whole story about
 "what's actually running" -- closed by actually checking both services'
 real, current state instead of just one.
+
+## W4D-012: `$HOME` left as `/root` after `setpriv` broke every real `api` startup (merge-to-main regression, fix round 1)
+
+**Context**: W4D-002 (PR #11, merged, then reverted from `main`) was
+verified with an isolated chown/write smoke test of the `setpriv`
+mechanism only -- never a real `asyncpg` connection under the
+dropped-privilege uid. A real post-merge `docker compose up -d --build
+postgres redis api` crashed `api` on every single start:
+`PermissionError: [Errno 13] Permission denied:
+'/root/.postgresql/postgresql.key'`, inside asyncpg's own connection
+setup, before it ever reached Postgres.
+
+**Root cause**: `setpriv --reuid=10001 --regid=10001 --init-groups`
+drops uid/gid but never touches `$HOME`, which stays `/root`
+(inherited from the root context the entrypoint starts in, since
+neither Dockerfile stage sets a static `USER` any more -- see W4D-002).
+asyncpg's `_parse_connect_dsn_and_args`/`_dot_postgresql_path` always
+probes `$HOME/.postgresql/postgresql.key` for an optional client TLS
+cert, via `pathlib.Path.exists()`. Traced directly into `pathlib`'s own
+`exists()`: it swallows `FileNotFoundError`/`NotADirectoryError`
+(returns `False`) but does **not** swallow `PermissionError` -- it
+re-raises. Reproduced directly, outside any container: as a
+non-privileged, non-member uid, `Path('/root/.postgresql/x').exists()`
+raises `PermissionError` (can't even `stat` past `/root`, mode 700,
+owned by root), while `Path('/nonexistent/.postgresql/x').exists()`
+returns `False` with no exception at all.
+
+**Decision**: `entrypoint-common.sh`'s
+`fix_documents_ownership_and_drop_privileges()` now does `export
+HOME=/nonexistent` immediately before the `setpriv` re-exec, for both
+the `api` and `worker` paths (both source the same shared function).
+`/nonexistent` needs no directory to exist, be created, or stay
+writable -- nothing under the dropped-privilege uid ever needs to
+write there, and a missing path is exactly the case `Path.exists()`
+already handles cleanly.
+
+**Verified**: built the `api` image fresh and confirmed directly
+(`docker run --entrypoint /app/api/docker-entrypoint.sh ...`) that
+`$HOME` is `/nonexistent` and `pathlib.Path.home() / '.postgresql' /
+'postgresql.key'` resolves and `.exists()` returns `False` with no
+exception, as uid 10001. Re-ran the existing root-owned-
+`documents_data`-volume chown scenario end-to-end with `$HOME` now set
+-- still idempotent, still writes successfully. Then the actual
+regression check the revert was based on: brought up the real dev
+stack (`docker compose up -d postgres redis api`, not mocked) --
+`alembic upgrade head` ran for real over a live `asyncpg` connection,
+`api` reached Docker `healthy`, `GET /ready` reported
+`{"database":{"ok":true},"redis":{"ok":true}}`, and `docker top`
+confirmed the actual `uvicorn` process (not just `docker exec`, which
+runs as the image's configured user, root, separately from PID 1) runs
+as uid 10001. `worker`'s identical entrypoint logic was also confirmed
+directly (same `$HOME`/uid outcome) via the `base` build stage, since
+this sandbox still can't reach `download-r2.pytorch.org` to build the
+full `worker` image with torch.
+
+**Reason**: the narrowest fix that addresses the actual mechanism (an
+unset-but-inherited `$HOME`) rather than working around just this one
+symptom (e.g. disabling SSL client-cert probing specifically) --
+`/nonexistent` is the conventional, zero-footprint choice other
+minimal/system accounts already use for exactly this (no home
+directory, nothing to own or keep writable).
