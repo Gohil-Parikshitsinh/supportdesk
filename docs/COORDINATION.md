@@ -1371,3 +1371,41 @@ passed**, no hang. `make lint` (full stack, including `web`) -- clean.
 `integration` now contains Phases 0-7, the wave-2 UI, the eval wire-up,
 the documents-volume fix, and Track A's wave-3 backend cleanup, all
 verified.
+
+## Track B (Green UI) -- review round 2: APPROVE
+
+Fix round 1 (commit `136eba3` on `wave3-green-ui`) independently
+re-verified by the same fresh reviewer, broadened well beyond the two
+originally-flagged spots: the fix toggles `theme-green` on
+`document.body` itself (not just a nested wrapper) for as long as
+`GreenThemeLayout` is mounted -- confirmed via a minimal, exact diff of
+`App.tsx` (only the mount/unmount effect added). Tested every portaled
+control found across the app (command palette, tenant switcher, API
+keys dialog, both Handoffs selects, rail tooltips, Config/Webhooks/Tools
+dialogs) -- every one now genuinely inherits the green tokens, with
+exact hex-match computed colors spot-checked on several. Explicitly
+checked the landing-page-leak risk this fix's own mechanism (toggling a
+class on `<body>`) could have introduced: `document.body.className` is
+confirmed empty on `/`, set on internal routes, and correctly reverts on
+client-side navigation back to `/` -- no leak. The reviewer also
+adversarially confirmed the two new regression tests are real (reverted
+`App.tsx` to the pre-fix version locally, confirmed both new tests
+genuinely fail, then restored and confirmed they pass) -- the "I
+verified these tests catch a real regression" claim holds up, not just
+asserted.
+
+Handoff composer auto-scroll and the chat-playground accessible-name /
+axe-route-coverage fixes both independently confirmed real, including
+the trickier tab-unmount-and-remount edge case for the scroll fix.
+Quality gates re-run independently: Vitest 42/42, Playwright+axe 33/33
+(0 serious/critical violations), `tsc`/lint clean, widget 5.0KB gzipped
+-- all matching the fix round's own report exactly.
+
+One incidental, non-blocking nit found (not one of the requested fixes,
+pre-existing, not touched by this round): the Webhooks "Add webhook"
+dialog's event checkboxes are missing an `accent-primary` class, so
+their checked state renders native browser blue instead of green --
+noted for awareness, not worth another round.
+
+**Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
+needed. Merging into `integration`.
