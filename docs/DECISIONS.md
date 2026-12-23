@@ -3828,3 +3828,47 @@ interleaving -- surfacing a genuine split loudly, rather than guessing
 and risking breaking whichever container happens to be the "wrong"
 guess, is the safer choice the existing `migrate`-failure paths already
 take elsewhere in this script (stop and report, don't guess).
+
+## W4D-011: PR #11 Codex finding, round 7 -- read worker as a fallback source, and compare both passwords, not just the owner one
+
+**Context**: Codex's seventh review round found two remaining gaps in
+W4D-009/W4D-010's own logic, both real:
+
+1. The initial `prev_owner_pw`/`prev_app_pw` snapshot at the top of
+   `deploy_tag()` only ever read `api`. If `api` happened not to be
+   running yet (some unrelated, earlier problem) while `worker` still
+   was, both snapshots came back empty, and the restore step then
+   treated that the same as a genuine first deploy -- skipping
+   protection for a `worker` that actually needed it.
+2. The W4D-010 agreement check compared only the *owner* password
+   between `api`/`worker`, then applied `api`'s *app* password
+   unconditionally. If only `POSTGRES_APP_PASSWORD` were rotated (owner
+   password unchanged) and a failed rollout recreated `api` but not
+   `worker`, the owner-only comparison would call that "agreement" and
+   apply `api`'s new app password while `worker` was still running on
+   the old one -- exactly the kind of guess W4D-010 was meant to avoid,
+   just on the other credential.
+
+**Decision**: (1) the initial snapshot now tries `api` first and falls
+back to `worker` if empty. (2) the agreement check in
+`restore_previous_passwords_if_captured()` now compares *both* the
+owner and the app password between `api` and `worker`; it only
+converges Postgres onto a shared value when all four line up pairwise,
+otherwise it's the same "genuine split, don't guess" warning path
+W4D-010 already added.
+
+**Verified** both directly: (1) stopped and removed the `api`
+container entirely, leaving only `worker` running, and confirmed
+`capture_running_password(..., worker)` returns worker's real password
+while the `api` read comes back empty, exactly as the fallback needs.
+(2) recreated only `api` with a rotated *app* password while leaving
+`worker` on the old one (owner password unchanged the whole time, so
+the old owner-only check would have called this "agreement") and
+Postgres already synced to the new app password -- confirmed the
+updated check now warns instead of converging, and that Postgres's app
+password is left on the new value rather than guessed at.
+
+**Reason**: both are the same class of gap as W4D-009/W4D-010 --
+assuming a single, specific service's state tells the whole story about
+"what's actually running" -- closed by actually checking both services'
+real, current state instead of just one.
