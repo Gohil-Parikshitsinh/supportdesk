@@ -202,9 +202,18 @@ deploy_tag() {
     log "Starting postgres..."
     compose "${tag}" up -d --wait postgres
 
+    # Codex finding on this PR, round 7: this used to read only `api`.
+    # If `api` happens not to be running yet (an earlier, unrelated
+    # failure) while `worker` still is, both snapshots came back empty,
+    # and the restore step below then wrongly treated that as "first
+    # deploy, nothing to protect" -- even though worker was in fact
+    # running and about to be stranded on a rotated password the same
+    # way. Try `api` first, fall back to `worker`.
     local prev_owner_pw prev_app_pw
-    prev_owner_pw="$(capture_running_password "${tag}" DATABASE_OWNER_URL)"
-    prev_app_pw="$(capture_running_password "${tag}" DATABASE_URL)"
+    prev_owner_pw="$(capture_running_password "${tag}" DATABASE_OWNER_URL api)"
+    [ -z "${prev_owner_pw}" ] && prev_owner_pw="$(capture_running_password "${tag}" DATABASE_OWNER_URL worker)"
+    prev_app_pw="$(capture_running_password "${tag}" DATABASE_URL api)"
+    [ -z "${prev_app_pw}" ] && prev_app_pw="$(capture_running_password "${tag}" DATABASE_URL worker)"
 
     sync_role_passwords "${tag}"
     log "Running migrations (one-shot 'migrate' job)..."
@@ -254,14 +263,25 @@ restore_previous_passwords_if_captured() {
     # one, whichever both containers actually hold right now) --
     # otherwise this is a genuine split that no single ALTER ROLE value
     # can fix, so it's surfaced loudly instead of guessed at.
-    local cur_api_owner cur_worker_owner cur_api_app
+    # Codex finding on this PR, round 7: this originally compared only
+    # the owner password between api/worker and then applied api's app
+    # password unconditionally -- if only POSTGRES_APP_PASSWORD were
+    # rotated (owner password unchanged) and a failed rollout recreated
+    # api but not worker, the owner-only comparison would call that
+    # "agreement" and apply api's new app password while worker was
+    # still running on the old one. Compare *both* the owner and app
+    # password between the two services; only converge when all four
+    # values agree pairwise.
+    local cur_api_owner cur_worker_owner cur_api_app cur_worker_app
     cur_api_owner="$(capture_running_password "${tag}" DATABASE_OWNER_URL api)"
     cur_worker_owner="$(capture_running_password "${tag}" DATABASE_OWNER_URL worker)"
-    if [ "${cur_api_owner:-${prev_owner_pw}}" != "${cur_worker_owner:-${prev_owner_pw}}" ]; then
+    cur_api_app="$(capture_running_password "${tag}" DATABASE_URL api)"
+    cur_worker_app="$(capture_running_password "${tag}" DATABASE_URL worker)"
+    if [ "${cur_api_owner:-${prev_owner_pw}}" != "${cur_worker_owner:-${prev_owner_pw}}" ] || \
+       [ "${cur_api_app:-${prev_app_pw}}" != "${cur_worker_app:-${prev_app_pw}}" ]; then
         log "WARNING: api and worker disagree on their database credentials after this failed deploy (a genuine partial/split rollout) -- NOT guessing which password to apply to Postgres. See docs/RUNBOOK.md 'Rotating POSTGRES_OWNER_PASSWORD/POSTGRES_APP_PASSWORD' and reconcile manually: stop whichever of api/worker is still on the stale credentials, or fix the underlying rollout failure and re-run deploy.sh so both converge on the same (new) password again."
         return 0
     fi
-    cur_api_app="$(capture_running_password "${tag}" DATABASE_URL api)"
     log "Restoring/syncing Postgres to the role password(s) api and worker currently agree on (after this failed deploy)..."
     apply_role_passwords "${tag}" "${cur_api_owner:-${prev_owner_pw}}" "${cur_api_app:-${prev_app_pw}}"
 }
