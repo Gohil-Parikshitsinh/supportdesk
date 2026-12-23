@@ -3534,3 +3534,59 @@ version of this fix that actually runs successfully against a real
 restored database; the blanket `REASSIGN OWNED BY` reads simpler but is
 provably wrong (it errors out every time, due to the pinned `plpgsql`
 object every database already has).
+
+## W4D-005: PR #11 Codex findings -- restore previous passwords on migrate failure, keep `migrate` non-root
+
+**Context**: Codex's review of this track's own PR #11 (W4D-002/
+W4D-003) found two real issues introduced by those two fixes
+themselves:
+
+1. **(P1)** `sync_role_passwords()` (W4D-003) runs *before* `migrate`,
+   unconditionally. If `.env.prod` rotated a password and `migrate`
+   then fails for an unrelated reason, `deploy_tag` correctly leaves
+   the *previous* deploy's `api`/`worker` containers running
+   untouched -- but by then Postgres's actual role password has
+   already changed, so those still-running containers' own
+   (unchanged) `DATABASE_URL`/`DATABASE_OWNER_URL` env no longer
+   authenticates for any *new* connection they make.
+2. **(P2)** W4D-002 removed the api/worker Dockerfile stages' static
+   `USER 10001`, relying on `docker-entrypoint.sh`'s own root-to-10001
+   privilege drop instead -- but `docker-compose.prod.yml`'s `migrate`
+   service overrides `entrypoint: ["alembic"]` directly, bypassing
+   `docker-entrypoint.sh` (and its privilege drop) entirely. Confirmed
+   directly: `docker run --rm --entrypoint id <api-image>` returned
+   `uid=0(root)` -- the one-shot migration job was about to start
+   running `alembic upgrade head` as root on every single deploy.
+
+**Decision**: (1) `deploy_tag()` now captures the password embedded in
+the *currently running* `api` container's own `DATABASE_URL`/
+`DATABASE_OWNER_URL` env (via `docker exec ... printf` + a `sed` URL
+parse) *before* calling `sync_role_passwords()`, empty on a first
+deploy (nothing running yet, nothing to protect). If `migrate` then
+fails, those captured password(s) are re-applied via `ALTER ROLE`
+before returning -- restoring Postgres to match what the untouched,
+still-running containers actually hold. (2) added `user: "10001:10001"`
+directly to `docker-compose.prod.yml`'s `migrate` service -- it never
+mounts `documents_data`, so it never needed the entrypoint's ownership
+fixup anyway, just the same non-root uid/gid.
+
+**Verified**: (1) ran the real, patched `deploy.sh` twice against a
+scratch project -- first deploy succeeds with password A; then rotated
+to password B in the env file, forced `migrate` to fail (swapped its
+stub command to `false`), ran deploy.sh again, and confirmed Postgres
+ends up back on password A afterward (the *still-running*, never-
+recreated `api` container's own embedded `DATABASE_OWNER_URL`,
+inspected directly, authenticated successfully; password B did not).
+(2) `docker run --rm --entrypoint alembic <api-image>` (no `user:`,
+reproducing the bug) ran as `uid=0`; the same invocation with `--user
+10001:10001` (matching the new compose `user:`) ran as
+`uid=10001(appuser)`.
+
+**Reason**: (1) is the only available fix given Postgres has no
+built-in dual-password/grace-period mechanism for `ALTER ROLE ...
+PASSWORD` -- the previous plaintext password isn't recoverable from
+Postgres itself (it only stores a SCRAM hash), so the still-running
+container's own env is the only remaining source of truth for what
+password it actually needs. (2) is the minimal, correct fix: `migrate`
+doesn't need the full entrypoint-script treatment, just the same
+non-root identity everything else in these images now has.
