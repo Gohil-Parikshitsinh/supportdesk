@@ -101,8 +101,36 @@ function HandoffDetail({
   const [draft, setDraft] = React.useState('')
   const [handBack, setHandBack] = React.useState(false)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
+  const transcriptScrollRef = React.useRef<HTMLDivElement>(null)
 
   const isMine = handoff.status === 'claimed' && handoff.assigned_to === agentName
+  const messageCount = conversation.data?.messages.length ?? 0
+
+  // Wave 3 fix round 1: an independent reviewer found a sent reply
+  // doesn't scroll the transcript into view (scrollTop stayed 0 while
+  // the content grew past the visible area) -- a real regression from
+  // this wave's inbox rebuild (the old two-column layout's single
+  // scroll container happened to already be scrolled near the bottom;
+  // the new tabbed layout's own scroll container never got an
+  // auto-scroll-to-bottom at all). Scrolls to the bottom whenever the
+  // message count changes, same approach the widget already uses for
+  // its own message list.
+  React.useEffect(() => {
+    const el = transcriptScrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [messageCount])
+
+  // Radix `Tabs` unmounts an inactive tab's content by default, so if a
+  // reply arrives while "Agent steps"/"Actions" is the active tab, the
+  // effect above runs against a `null` ref (nothing to scroll -- the
+  // transcript isn't visible anyway) and never re-fires once the
+  // element remounts later. This callback ref scrolls to the bottom the
+  // instant the Conversation tab's content (re)mounts, whatever the
+  // reason, so switching back to it always lands on the latest message.
+  const setTranscriptScrollEl = React.useCallback((el: HTMLDivElement | null) => {
+    transcriptScrollRef.current = el
+    if (el) el.scrollTop = el.scrollHeight
+  }, [])
 
   function handleSend(e: React.FormEvent) {
     e.preventDefault()
@@ -190,8 +218,15 @@ function HandoffDetail({
               <TabsTrigger value="actions">Actions</TabsTrigger>
             </TabsList>
           </div>
-          <TabsContent value="conversation" className="min-h-0 flex-1 overflow-y-auto p-4">
-            <Transcript messages={messages} />
+          <TabsContent value="conversation" className="min-h-0 flex-1 overflow-hidden">
+            <div
+              ref={setTranscriptScrollEl}
+              className="h-full overflow-y-auto p-4"
+              tabIndex={0}
+              aria-label="Conversation transcript"
+            >
+              <Transcript messages={messages} />
+            </div>
           </TabsContent>
           <TabsContent value="steps" className="min-h-0 flex-1 overflow-y-auto p-4">
             {allSteps.length > 0 ? (

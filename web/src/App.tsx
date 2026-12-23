@@ -11,8 +11,31 @@ import { SignInPage } from '@/pages/SignInPage'
  * rendered outside this wrapper (see docs/DESIGN.md "Wave 3"). Scopes
  * the `.theme-green` CSS-variable override (index.css) around the
  * whole subtree; `display: contents` so it adds no box of its own to
- * the layout. */
+ * the layout.
+ *
+ * Wave 3 fix round 1 (W3B-010): the wrapper `<div>` alone is not
+ * enough. Radix's `Dialog`/`Select`/`DropdownMenu`/`Tooltip` all render
+ * their open content through a `Portal` straight to `document.body` --
+ * a DOM-tree *sibling* of this wrapper, not a descendant, since CSS
+ * custom-property inheritance follows the real DOM tree, not the React
+ * tree. Every portaled dialog/select/dropdown-menu was silently falling
+ * back to the un-scoped `:root` (indigo) tokens, caught by an
+ * independent reviewer on the API-keys "Create key" dialog and the
+ * handoff inbox's Reason/Assignee selects. Fixed by also toggling the
+ * `theme-green` class on `document.body` itself for as long as this
+ * layout is mounted: `document.body` is an ancestor of every Portal's
+ * container (they append directly to it), so this one change fixes
+ * every current and future Radix portal at once instead of threading a
+ * `container` prop through each individual `Dialog.Portal`/
+ * `Select.Portal`/`DropdownMenu.Portal`/`Tooltip.Portal` usage. */
 function GreenThemeLayout() {
+  React.useEffect(() => {
+    document.body.classList.add('theme-green')
+    return () => {
+      document.body.classList.remove('theme-green')
+    }
+  }, [])
+
   return (
     <div className="theme-green contents">
       <Outlet />

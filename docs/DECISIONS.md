@@ -1795,3 +1795,96 @@ underlying mutation and backend contract are unchanged, so this is a
 UI-only relocation, not a feature change -- re-verified end to end with
 Playwright (`e2e/smoke.spec.ts`'s claim/reply/resolve test, updated for
 the new button label "Send reply" rather than "Send").
+
+## Wave 3 fix round 1 (independent review)
+
+A separate reviewer subagent blind-scored every screen with its own
+Playwright screenshots against the rubric and the token spec, with no
+exposure to this track's own work. It caught two real, blocking issues
+and two non-blocking ones; all four fixed in this round.
+
+## W3B-010: Radix Portal content never actually inherited `.theme-green`
+
+**Context**: `Dialog`/`Select`/`DropdownMenu`/`Tooltip` all render their
+open content through a Radix `Portal` straight to `document.body` -- a
+DOM-tree *sibling* of the `.theme-green` wrapper `<div>` (W3B-002), not
+a descendant. CSS custom-property inheritance follows the real DOM
+tree, not the React tree that rendered it, so every portaled
+dialog/select/dropdown-menu was silently still reading the un-scoped
+`:root` (indigo) tokens. Confirmed directly by the reviewer:
+`document.body`'s portal containers reported `closest('.theme-green')
+=== null`. Visually confirmed on the API-keys "Create API key" dialog
+and the handoff inbox's Reason/Assignee selects, but reachable from
+nearly every signed-in screen (the Topbar's tenant switcher and command
+palette alone).
+
+**Fixed** by also toggling the `theme-green` class on `document.body`
+itself for as long as `GreenThemeLayout` is mounted (`web/src/App.tsx`),
+rather than threading a `container` prop through every individual
+`Dialog.Portal`/`Select.Portal`/`DropdownMenu.Portal`/`Tooltip.Portal`
+usage -- `document.body` is an ancestor of every Portal's container
+(Radix appends them directly to it), so this one change fixes every
+current and future portal at once. Two new Playwright tests
+(`e2e/accessibility.spec.ts`) open a real dialog and a real select and
+assert on `closest('.theme-green')` and a computed `backgroundColor`,
+not just that the fix compiles -- both failed against the pre-fix build
+and pass against the fixed one (verified by deliberately re-running
+against a stale server first, to confirm the tests themselves were
+actually exercising the bug).
+
+**Reason**: a single, structural fix at the layout boundary rather than
+a per-component patch, since the same portal-escapes-the-scope problem
+would otherwise recur for every future dialog/select/dropdown the app
+adds.
+
+## W3B-011: handoff composer's reply didn't scroll the transcript into view
+
+**Context**: the independent reviewer found that sending a reply from
+the handoff detail's composer left the transcript's `scrollTop` at 0
+while the message list grew past the visible area -- a real regression
+from this wave's inbox rebuild (the old two-column layout's single
+scroll container happened to already read near the bottom; the new
+tabbed layout's own scroll container never got an explicit
+scroll-to-bottom behavior at all).
+
+**Fixed** in `HandoffsPage.tsx`'s `HandoffDetail`: a callback ref scrolls
+the Conversation tab's own scroll container to the bottom the instant it
+(re)mounts (covering both the initial load and Radix `Tabs` unmounting/
+remounting inactive tab content), plus a `useEffect` keyed on the
+message count that re-scrolls to the bottom whenever a new message
+arrives while that tab is already visible -- the same two-case pattern
+the widget's own message list (`widget/src/main.ts`) already uses.
+Making the scroll container keyboard-focusable (`tabIndex={0}` +
+`aria-label="Conversation transcript"`) was also required once it had
+its own ref/wrapper div, to satisfy axe's `scrollable-region-focusable`
+rule (caught by a full gate re-run during this fix, not by the
+reviewer directly).
+
+**Reason**: re-verified with the existing Playwright coverage (the
+claim/reply/resolve flow, the step-timeline checks at both breakpoints)
+rather than just reasoning about the `useEffect` dependency array in
+isolation.
+
+## W3B-012: chat playground's send button had no accessible name; `/config`/`/playground` were missing from the axe route list
+
+**Context**: the independent reviewer found the chat playground's
+icon-only send button (`<Button><SendIcon /></Button>`, no visible text
+or `aria-label`) is a critical axe `button-name` violation in both
+themes -- a pre-existing issue from an earlier phase, never caught
+because `e2e/accessibility.spec.ts`'s `ROUTES` list never included
+`/playground` or `/config` in the first place.
+
+**Fixed**: added `aria-label="Send message"` to the button
+(`web/src/pages/PlaygroundPage.tsx`); added both routes to `ROUTES`.
+`/config`'s own buttons were checked and already have visible text
+labels (no new violations there); `.monaco-editor` stays excluded from
+the axe scan (third-party, audited upstream, as already noted for the
+routes that already had it). Updated two pre-existing smoke tests that
+used `page.getByLabel('Message')` -- now ambiguous, since Playwright's
+`getByLabel` also matches `aria-label` on the send button, not just
+form-associated labels -- to the more specific
+`page.getByRole('textbox', { name: 'Message' })`.
+
+**Reason**: fixing the gap in the route list (not just the one button)
+so this whole class of bug -- a screen simply never gate-checked --
+cannot silently recur for these two screens again.
