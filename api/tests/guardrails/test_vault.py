@@ -6,6 +6,7 @@ by name ("Never let one tenant see or act on another tenant's ...
 vault entries").
 """
 
+import asyncio
 import uuid
 
 import httpx
@@ -111,6 +112,39 @@ async def test_vault_entries_are_isolated_per_tenant(
         rows = result.scalars().all()
         assert all(row.tenant_id == tenant_b_id for row in rows)
         assert len(rows) == 1  # tenant B's own single row, not tenant A's too
+
+
+async def test_concurrent_first_use_of_different_values_never_collides_or_fails(
+    client: httpx.AsyncClient, tenant_factory
+) -> None:
+    """W4A-006: real-Postgres concurrency test. `get_or_create_placeholder`
+    used to read `COUNT(*)` and then insert `count + 1` with no locking --
+    two concurrent *first uses* of two different raw values for the same
+    (tenant, pii_type) could both read the same count and race to insert
+    the same `placeholder_index`, tripping `uq_vault_entries_tenant_
+    placeholder` in a way the existing IntegrityError recovery can't
+    actually fix (it only re-reads by *this* request's own value_hash, so
+    the loser of an index collision -- a genuinely new value -- finds
+    nothing there and the exception propagates). Fires N real concurrent
+    allocations (distinct asyncpg connections from the real pool, via
+    `asyncio.gather` -- true DB-level concurrency, not a mock) for
+    distinct values and asserts every one got a unique index with none
+    failing."""
+    tenant = await tenant_factory()
+    tenant_id = uuid.UUID(tenant["tenant_id"])
+
+    n = 12
+    vaults = [VaultService() for _ in range(n)]
+    results = await asyncio.gather(
+        *(
+            vaults[i].get_or_create_placeholder(tenant_id, "phone_in", f"concurrent-value-{i}")
+            for i in range(n)
+        )
+    )
+
+    assert len(set(results)) == n, f"expected {n} unique placeholders, got {results}"
+    indices = {int(r.rsplit("_", 1)[1].rstrip(">")) for r in results}
+    assert indices == set(range(1, n + 1))
 
 
 async def test_vault_stores_ciphertext_not_plaintext(

@@ -344,6 +344,17 @@
             ],
             "title": "Customer Ref"
           },
+          "customer_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Token"
+          },
           "text": {
             "maxLength": 4000,
             "minLength": 1,
@@ -692,6 +703,39 @@
           "updated_at"
         ],
         "title": "ConversationSummaryOut",
+        "type": "object"
+      },
+      "CustomerTokenRequest": {
+        "properties": {
+          "customer_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Customer Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_ref"
+        ],
+        "title": "CustomerTokenRequest",
+        "type": "object"
+      },
+      "CustomerTokenResponse": {
+        "properties": {
+          "customer_ref": {
+            "title": "Customer Ref",
+            "type": "string"
+          },
+          "customer_token": {
+            "title": "Customer Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_token",
+          "customer_ref"
+        ],
+        "title": "CustomerTokenResponse",
         "type": "object"
       },
       "DailyUsage": {
@@ -3001,6 +3045,86 @@
         "summary": "Revoke Api Key Endpoint",
         "tags": [
           "api-keys"
+        ]
+      }
+    },
+    "/v1/chat/customer-tokens": {
+      "post": {
+        "description": "Admin-scope only: the tenant's own backend calls this (after it has\nauthenticated its end user by whatever means it already uses) to mint\na token for `POST /v1/chat/messages`'s `customer_token` field, so a\nwidget conversation can carry a *verified* customer identity -- see\ndocs/CONTRACTS.md \"Customer identity\".",
+        "operationId": "mint_customer_token_endpoint_v1_chat_customer_tokens_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mint Customer Token Endpoint",
+        "tags": [
+          "chat"
         ]
       }
     },

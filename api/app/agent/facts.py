@@ -98,6 +98,8 @@ async def fetch_facts(
     customer_ref: str | None,
     tool_name: str,
     args: dict[str, Any],
+    *,
+    identity_verified: bool = False,
 ) -> ValidationContext:
     tool = await get_tool_by_name(session, tool_name)
     input_schema = tool.input_schema if (tool is not None and tool.enabled) else None
@@ -127,4 +129,5 @@ async def fetch_facts(
         input_schema=input_schema,
         owner_customer_ref=owner,
         fact_error=fact_error,
+        identity_verified=identity_verified,
     )

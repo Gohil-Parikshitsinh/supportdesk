@@ -619,3 +619,83 @@ from (`violation_count`/`handed_off`/`grounded_score` respectively, or
 `judge_fallback` for `judge_fallback_count`/`judge_judged_count`) -- see
 W4B-005. A reader (dashboard, CLI) must treat `null` here as "this run
 doesn't have this number", distinct from a real `0`.
+## Wave 4 Track A: Customer identity, SSRF guard at tool-call time
+
+### Customer identity (W4A-001)
+
+`customer_ref` on `POST /v1/chat/messages` / the `user.message` WS frame
+is caller-supplied and is **never**, on its own, proof of who is asking
+-- it is a display label, nothing more. The policy validator's ownership
+check (`app/agent/policy.py::validate()` step 5) only ever executes an
+ownership-scoped tool call (`get_order`, `get_loan`, `update_appointment`,
+...) once the conversation's identity is *verified*; otherwise it
+escalates to a human rather than trusting the claim, even when the
+claimed `customer_ref` happens to equal the resource's real owner.
+
+Two ways a conversation's identity becomes verified:
+
+1. **Admin-scope caller** (an `sd_live_...` key -- the tenant's own
+   dashboard chat playground, or any other admin-key integration) is
+   already a trusted tenant-side actor; its `customer_ref` is treated as
+   verified with no extra step.
+2. **Widget-scope caller** (an `sd_pub_...` key) must also pass a
+   `customer_token` -- a short-lived (24h), tamper-evident token the
+   tenant's own backend mints via `POST /v1/chat/customer-tokens`
+   (admin scope; body `{customer_ref}`, response `{customer_token,
+   customer_ref}`) after authenticating its real end user by whatever
+   means it already uses, and hands to its widget. `customer_token` is
+   an added, optional field on `POST /v1/chat/messages`/the WS
+   `user.message` frame, alongside the existing `customer_ref` -- old
+   clients that never send it keep working exactly as before (their
+   tool calls that need ownership now escalate instead of executing,
+   which is the fix, not a behavior they could have relied on being
+   safe). An invalid/expired/missing token leaves `customer_ref`
+   unverified.
+
+Implementation: `app/agent/identity.py` (`mint_customer_token`/
+`verify_customer_token`, Fernet-encrypted `"{tenant_id}:{customer_ref}"`,
+reusing the app-wide `secrets_key`). `ValidationContext.identity_verified:
+bool` (`app/agent/policy.py`) carries this through to the validator;
+`AgentState.identity_verified` (`app/agent/graph.py`) carries it through
+one turn's graph run.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| POST | `/v1/chat/customer-tokens` | API key, scope `admin` | `{customer_ref}` -> `{customer_token, customer_ref}` |
+
+`POST /v1/chat/messages` / the WS frame: added optional `customer_token`
+field (string), alongside the existing `customer_ref`.
+
+### Tool execution SSRF guard (W4A-010)
+
+Every tool call (`app/services/tools/client.py::call_tool`) now validates
+its destination URL immediately before sending the request -- not just
+once, when the tool's OpenAPI spec was imported (`allowed_tool_import_
+hosts` only ever validated the *spec* URL, never the `servers`/base URL
+the spec declares). Blocks a host that resolves to a private/loopback/
+link-local/reserved address unless it's on the new
+`allowed_tool_execution_hosts` env-configurable allowlist (same shape
+and same default values as `allowed_tool_import_hosts`: this project's
+own dev mock-tenant hosts). A blocked call raises `ToolCallError` (the
+existing error type every other `call_tool` failure already raises --
+no new error shape for callers to handle).
+
+### Enqueue-after-commit (W4A-003)
+
+Webhook delivery (`emit_event`/`send_test_webhook`,
+`app/services/webhooks/service.py`) and document ingestion
+(`POST /v1/documents`, `app/routers/documents.py`) now enqueue their
+Celery task only *after* the enqueuing transaction actually commits
+(`app/core/celery_client.py::run_after_commit`, a one-shot
+`after_commit` SQLAlchemy event on that specific session). No request/
+response contract changed -- this is purely an internal ordering fix for
+a race where a fast worker could previously dequeue and look for a row
+before the API's own commit had landed.
+
+### Handoff pagination cursor (W4A-008)
+
+`GET /v1/handoffs`'s opaque `next_cursor`/`cursor` now encodes
+`(created_at, id)`, not `created_at` alone (a `created_at`-only cursor
+could skip rows that share the boundary row's exact timestamp). Still an
+opaque string a client must only ever pass back verbatim, never parse --
+no documented internal shape changes, since none was ever documented.

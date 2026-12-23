@@ -77,6 +77,22 @@ class ResolveRequest(BaseModel):
 DEFAULT_PAGE_SIZE = 20
 
 
+def _encode_cursor(value: tuple[datetime, uuid.UUID]) -> str:
+    """W4A-008: the opaque `next_cursor` string carries `(created_at,
+    id)`, not `created_at` alone -- see
+    `ProductionHandoffService.list_handoffs`'s own docstring for why
+    `created_at` alone can skip rows."""
+    created_at, handoff_id = value
+    return f"{created_at.isoformat()}|{handoff_id}"
+
+
+def _decode_cursor(raw: str) -> tuple[datetime, uuid.UUID]:
+    ts_part, sep, id_part = raw.rpartition("|")
+    if not sep:
+        raise ValueError("Invalid cursor")
+    return datetime.fromisoformat(ts_part), uuid.UUID(id_part)
+
+
 @router.get("", response_model=HandoffListResponse, responses=error_responses(401, 403))
 async def list_handoffs(
     status_filter: str | None = Query(default=None, alias="status"),
@@ -91,10 +107,10 @@ async def list_handoffs(
         except ValueError as exc:
             raise AppError(400, "validation_error", f"Invalid status: {status_filter!r}") from exc
 
-    parsed_cursor: datetime | None = None
+    parsed_cursor: tuple[datetime, uuid.UUID] | None = None
     if cursor:
         try:
-            parsed_cursor = datetime.fromisoformat(cursor)
+            parsed_cursor = _decode_cursor(cursor)
         except ValueError as exc:
             raise AppError(400, "validation_error", "Invalid cursor") from exc
 
@@ -103,7 +119,7 @@ async def list_handoffs(
     )
     return HandoffListResponse(
         items=[HandoffOut(**item) for item in items],
-        next_cursor=next_cursor.isoformat() if next_cursor else None,
+        next_cursor=_encode_cursor(next_cursor) if next_cursor else None,
     )
 
 

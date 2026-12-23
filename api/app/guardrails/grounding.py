@@ -131,6 +131,21 @@ class GroundingJudge:
         if not claims:
             return _regex_fallback(sentences, n_sources)
 
+        # W4A-009: every sentence must be covered by the judge's claim
+        # list -- a partial list (the judge skipped some sentences, or
+        # most of its entries were malformed and dropped above) must
+        # never be scored as if the missing sentences were implicitly
+        # "supported". A sentence outside `claims` never counts toward
+        # `score`'s denominator today, so an answer could pass as fully
+        # grounded while the judge genuinely never looked at some of its
+        # sentences at all. Incomplete coverage falls back to the regex
+        # heuristic (itself a stricter, independent check over every
+        # sentence) rather than trusting a verdict that isn't actually
+        # complete.
+        covered = {c.index for c in claims}
+        if covered != set(range(len(sentences))):
+            return _regex_fallback(sentences, n_sources)
+
         factual = [c for c in claims if c.is_factual_claim]
         if not factual:
             return GroundingResult(score=1.0, supported=True, unsupported_claims=[])

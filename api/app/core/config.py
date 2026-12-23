@@ -40,6 +40,25 @@ class Settings(BaseSettings):
         "quicklend-mock",
     ]
 
+    # W4A-010: the same SSRF allowlist, applied at *tool-call* time, not
+    # just at import time -- `app/services/tools/client.py::call_tool`
+    # used to send every request straight to `tool.base_url` with no
+    # validation at all (import-time validation alone only ever checks
+    # the OpenAPI *spec* URL, never the `servers`/base URL the importer
+    # pulls out of that spec and stores -- a spec hosted on a legitimate
+    # public URL can still declare a `servers` entry pointing at a
+    # private/internal address). Same per-deployment allowlist shape and
+    # same default values as `allowed_tool_import_hosts` (this project's
+    # own dev setup's mock-tenant services, which intentionally run on a
+    # private Docker network) -- see app/services/tools/ssrf_guard.py.
+    allowed_tool_execution_hosts: list[str] = [
+        "localhost",
+        "127.0.0.1",
+        "kapda-co-mock",
+        "carefirst-clinic-mock",
+        "quicklend-mock",
+    ]
+
     # --- Phase 1: retrieval ---
     # Base directory for the local-disk Storage implementation (a Docker
     # volume in docker-compose/production; see docs/DECISIONS.md P1-002

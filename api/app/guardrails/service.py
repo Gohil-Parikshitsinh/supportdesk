@@ -90,7 +90,15 @@ class ProductionGuardrails:
 
     async def guard_input(self, tenant_id: object, text: str) -> GuardResult:
         masked_text, entities = await self._mask_and_vault(tenant_id, text)
-        injection = await self._injection.score(text)
+        # W4A-004: score the *masked* text, never the raw customer
+        # message -- `InjectionDetector.score()` forwards its input
+        # straight into an LLM prompt (its own "unsure" band only; see
+        # app/guardrails/injection.py) whenever the heuristic layer alone
+        # can't decide, so passing the raw text would leak unmasked PII
+        # (an email, a phone number, ...) to that LLM call. The heuristic
+        # layer's own regex/keyword patterns match exactly as well
+        # against `masked_text` -- none of them key off the PII itself.
+        injection = await self._injection.score(masked_text)
 
         settings = get_settings()
         if injection.score >= settings.injection_refuse_threshold:

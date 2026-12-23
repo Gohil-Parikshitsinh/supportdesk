@@ -138,6 +138,7 @@ async def run_turn(
     text: str,
     customer_ref: str | None,
     client_msg_id: str,
+    identity_verified: bool = False,
 ) -> TurnResult:
     conversation = await _get_or_create_conversation(
         session, tenant_id=tenant_id, conversation_id=conversation_id, customer_ref=customer_ref
@@ -204,6 +205,7 @@ async def run_turn(
             "tenant_slug": tenant_slug,
             "conversation_id": str(conversation.id),
             "customer_ref": conversation.customer_ref,
+            "identity_verified": identity_verified,
             "client_msg_id": client_msg_id,
             "raw_text": text,
             "config": config_dict,

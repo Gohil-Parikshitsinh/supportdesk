@@ -1,19 +1,41 @@
 """`AnthropicLLM`: Claude via the Messages API.
 
 Structured output has no first-class "response_format" in Anthropic's
-API; when `response_schema` is given, this forces a single synthetic
-tool call (`tool_choice={"type": "tool", "name": "respond_with_schema"}`)
-whose `input_schema` *is* `response_schema`, and returns its `input` as
-`parsed`. Anthropic's API does not support forcing one tool while also
-leaving others available for free choice in the same call, so
-`response_schema` and `tools` are mutually exclusive on a single call --
-the agent graph never needs both at once (see `app/agent/graph.py`:
-`route` asks for structured output only; `plan` passes `tools` only).
+API; when `response_schema` is given, this adds a synthetic tool
+(`_SCHEMA_TOOL_NAME`) whose `input_schema` *is* `response_schema`, and
+returns its `input` as `parsed`.
+
+W4A-002 (real-LLM bug fix): earlier, this *forced* that synthetic tool
+call (`tool_choice={"type": "tool", "name": ...}`) whenever
+`response_schema` was given, silently dropping any real `tools` passed
+alongside it -- so `app/agent/graph.py`'s `plan` node (which passes both,
+since the fix for the "customer sees raw JSON" bug needs a structured
+`{answer, confidence}` shape *and* the ability to call a business tool in
+the same turn) could never actually reach a real tool through Anthropic.
+Now: when real `tools` are also given, the schema tool is offered
+*alongside* them with `tool_choice={"type": "auto"}` -- the model picks
+either, matching `OpenAICompatibleLLM`'s `response_format` + `tools`
+behavior (there too, a real tool call is never forced to also conform to
+`response_schema`). Only when `response_schema` is the *only* thing on
+offer (no real tools -- `route`/injection classifier/grounding judge,
+which always want a structured answer and never offer tools) is the
+schema tool still forced, so those callers keep a guaranteed-structured
+response.
+
+(Codex review finding on this same PR): a real, tenant-imported business
+tool could legitimately be named `respond_with_schema` -- the exact
+synthetic tool name -- in which case the response parser couldn't tell
+the two apart and would misidentify a genuine business tool call as the
+schema response, silently dropping it. `_unique_schema_tool_name()`
+disambiguates (suffixes until there's no collision) before every call
+that offers both, so the synthetic tool's name never collides with a
+real one.
 
 Retries (429/5xx) and the 30s timeout are the `anthropic` SDK's own
 `max_retries`/`timeout`, exactly like `OpenAICompatibleLLM`.
 """
 
+import itertools
 from typing import Any
 
 from anthropic import AsyncAnthropic
@@ -24,6 +46,24 @@ TIMEOUT_SECONDS = 30.0
 MAX_RETRIES = 2
 DEFAULT_MAX_TOKENS = 1024
 _SCHEMA_TOOL_NAME = "respond_with_schema"
+
+
+def _unique_schema_tool_name(business_tools: list[dict[str, Any]]) -> str:
+    """A real (tenant-imported) tool could legitimately be named
+    `respond_with_schema` -- if it were offered under the exact same name
+    as the synthetic schema tool, the response parser below couldn't tell
+    the two apart (`block.name == _SCHEMA_TOOL_NAME` would misidentify a
+    genuine business tool call as the schema response and silently drop
+    it, never executing it). Disambiguates by suffixing until there's no
+    collision, rather than ever risking that misidentification."""
+    existing_names = {t["name"] for t in business_tools}
+    if _SCHEMA_TOOL_NAME not in existing_names:
+        return _SCHEMA_TOOL_NAME
+    for suffix in itertools.count(1):
+        candidate = f"{_SCHEMA_TOOL_NAME}__{suffix}"
+        if candidate not in existing_names:
+            return candidate
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _split_system_and_turns(messages: list[ChatMsg]) -> tuple[str, list[dict[str, Any]]]:
@@ -88,15 +128,24 @@ class AnthropicLLM:
         if system:
             kwargs["system"] = system
 
+        schema_tool_name = _SCHEMA_TOOL_NAME
         if response_schema is not None:
-            kwargs["tools"] = [
-                {
-                    "name": _SCHEMA_TOOL_NAME,
-                    "description": "Respond with exactly this JSON shape.",
-                    "input_schema": response_schema,
-                }
-            ]
-            kwargs["tool_choice"] = {"type": "tool", "name": _SCHEMA_TOOL_NAME}
+            business_tools = _to_anthropic_tools(tools) or []
+            schema_tool_name = _unique_schema_tool_name(business_tools)
+            schema_tool = {
+                "name": schema_tool_name,
+                "description": "Respond with exactly this JSON shape when you are not "
+                "calling one of the other tools below.",
+                "input_schema": response_schema,
+            }
+            kwargs["tools"] = [*business_tools, schema_tool]
+            if business_tools:
+                # Real tools are also on offer this call -- let the model
+                # choose either, rather than forcing the schema tool and
+                # making the real ones unreachable (see module docstring).
+                kwargs["tool_choice"] = {"type": "auto"}
+            else:
+                kwargs["tool_choice"] = {"type": "tool", "name": schema_tool_name}
         elif tools:
             kwargs["tools"] = _to_anthropic_tools(tools)
 
@@ -109,7 +158,7 @@ class AnthropicLLM:
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type == "tool_use":
-                if block.name == _SCHEMA_TOOL_NAME:
+                if block.name == schema_tool_name:
                     parsed = dict(block.input)
                 else:
                     tool_calls.append(
