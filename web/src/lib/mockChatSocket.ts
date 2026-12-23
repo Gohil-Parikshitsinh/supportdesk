@@ -116,25 +116,28 @@ export class MockChatSocket extends EventTarget implements ChatSocketLike {
 
     const { tokens, result, handoffReason } = buildReply(this.conversationId, parsed.text)
 
-    result.steps.forEach((event, i) => {
-      window.setTimeout(() => this.emit({ type: 'agent.step', event }), 40 * (i + 1))
+    // FIX-003: every event fires back-to-back (no artificial per-step/
+    // per-token stagger) -- a real backend turn (FakeLLM) sends its whole
+    // agent.step/message.delta/message.final sequence in rapid
+    // succession too, and the staggered timing this mock used to have
+    // masked a real race in useChatSocket's message.final handler
+    // (consumers never saw it fail locally against this mock, only
+    // against the real backend). See docs/DECISIONS.md FIX-003.
+    result.steps.forEach((event) => {
+      window.setTimeout(() => this.emit({ type: 'agent.step', event }), 0)
     })
 
-    const stepsDelay = 40 * (result.steps.length + 1)
     tokens.forEach((word, i) => {
       window.setTimeout(
         () => this.emit({ type: 'message.delta', text: i === 0 ? word : ` ${word}` }),
-        stepsDelay + i * 40,
+        0,
       )
     })
 
-    window.setTimeout(
-      () => {
-        if (handoffReason) this.emit({ type: 'handoff.started', reason: handoffReason })
-        this.emit({ type: 'message.final', result })
-      },
-      stepsDelay + tokens.length * 40 + 100,
-    )
+    window.setTimeout(() => {
+      if (handoffReason) this.emit({ type: 'handoff.started', reason: handoffReason })
+      this.emit({ type: 'message.final', result })
+    }, 0)
   }
 
   private emit(message: ServerWSMessage) {

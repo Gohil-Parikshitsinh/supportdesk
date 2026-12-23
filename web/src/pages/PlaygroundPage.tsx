@@ -32,7 +32,7 @@ export function PlaygroundPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Chat playground"
-        description="Chat as a customer over the (mocked) WebSocket contract -- citations and verdicts included."
+        description="Chat as a customer and watch every step the agent takes -- citations and verdicts included."
       />
 
       <Card className="flex h-[32rem] flex-col">

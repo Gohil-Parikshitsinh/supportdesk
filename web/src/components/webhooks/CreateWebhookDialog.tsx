@@ -62,6 +62,7 @@ export function CreateWebhookDialog({
                   onChange={(e) =>
                     setEvents((prev) => (e.target.checked ? [...prev, event] : prev.filter((ev) => ev !== event)))
                   }
+                  className="accent-primary size-3.5"
                 />
                 <span className="font-mono">{event}</span>
               </label>

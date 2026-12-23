@@ -2098,3 +2098,125 @@ form-associated labels -- to the more specific
 **Reason**: fixing the gap in the route list (not just the one button)
 so this whole class of bug -- a screen simply never gate-checked --
 cannot silently recur for these two screens again.
+
+## FIX-001: `web/.env` is no longer committed; `VITE_USE_MOCKS` now defaults to `false`
+
+**Context**: the real Docker stack was booting with mocks on because
+`web/.env` (committed since Phase 3, decision P3-007) hard-coded
+`VITE_USE_MOCKS=true`, and `.env.example` itself also showed `true` as
+the "expected" value for new clones.
+
+**Fixed**: `web/.env.example` now ships `VITE_USE_MOCKS=false`.
+`web/.gitignore`'s old `!.env` negation (which deliberately re-included
+`web/.env` against the root `.gitignore`'s blanket `.env` rule) is
+removed, and the tracked `web/.env` was dropped from git with `git rm
+--cached web/.env` -- the file stays on disk locally (gitignored) so a
+developer's own copy isn't deleted, but a fresh clone or Docker build
+now has no `.env` at all. `mockFlags.ts`'s `readFlag('VITE_USE_MOCKS')
+=== 'true'` already defaults to `false` when the var is entirely
+absent, confirmed by building with `.env` removed and grepping the
+output bundle for a baked-in literal (none found -- it stays a dynamic
+`import.meta.env` lookup). Playwright/e2e get their own mocks
+independently via `playwright.config.ts`'s `webServer.env: {
+VITE_USE_MOCKS: 'true' }`, so this change doesn't touch test coverage.
+
+**Reason**: the real stack should default to hitting the real API out
+of the box; mocks are an opt-in dev/test affordance, not something a
+committed file should force on every machine that clones the repo.
+
+## FIX-003: `message.final` duplicated the streaming bubble instead of replacing it
+
+**Context**: in the Chat playground (`useChatSocket.ts`), each agent
+reply appeared twice: once as the in-flight `message.delta` streaming
+bubble, and again as a separate bubble from `message.final`.
+
+**Root cause**: the `message.final` handler read the live
+`streamingIdRef.current` *inside* the `setMessages((prev) => ...)`
+updater callback, then set `streamingIdRef.current = null`
+immediately on the next line. Because `setMessages` only *schedules*
+the updater to run later, by the time React actually invoked it the
+ref had already been nulled by the following line, so `prev.filter((m)
+=> m.id !== streamingIdRef.current)` became `prev.filter((m) => m.id
+!== null)` -- a no-op, since no message has `id === null` -- leaving
+the streaming bubble in place alongside the new final one.
+
+**Fixed**: capture `const streamingId = streamingIdRef.current` before
+calling `setMessages(...)`, and filter against that captured local
+value instead of the live ref inside the updater.
+`widget/src/main.ts`'s equivalent logic was checked and does not have
+this bug (it mutates its message array synchronously, with no
+scheduling gap); the Transcript component has no live-streaming logic
+to be affected; the Handoffs hook doesn't handle
+`message.delta`/`message.final` at all. None of those needed a change.
+
+Added a Vitest test (`useChatSocket.test.tsx`) asserting one user
+message yields exactly one non-streaming assistant message, and a
+Playwright regression test (`e2e/smoke.spec.ts`, "one user message
+produces exactly one agent bubble") asserting exactly one
+`step-timeline` renders. The Playwright test initially passed against
+the *broken* code too (3/3 runs) because `mockChatSocket.ts`'s staggered
+per-event `setTimeout` delays happened to avoid the race; tightening
+all of its mock event timings to fire back-to-back (`setTimeout(...,
+0)`, matching the real FakeLLM backend's fast, clustered timing) was
+required before the e2e test reliably caught the bug (verified: fails
+5/5 against broken code, passes against the fix).
+
+**Reason**: fixing the test's own blind spot (not just the product
+bug), since a regression test that can't fail on the bug it's meant to
+guard isn't verifying anything.
+
+## FIX-005: `web` container's healthcheck could report unhealthy despite serving fine
+
+**Context**: `docker compose ps` could show the `web` service as
+unhealthy even though the app served correctly in a browser. Standalone
+`docker run` and full `docker compose up` testing in this environment's
+sandbox consistently reported "healthy", so the exact failure condition
+could not be directly reproduced here; the fix instead targets a real,
+confirmed mismatch between the healthcheck and the server it probes.
+
+**Root cause**: `web/nginx.conf` binds IPv4 only (`listen 8080;`, no
+`listen [::]:8080;`), but the Dockerfile's `HEALTHCHECK` targeted
+`http://localhost:8080/`. `localhost` is ambiguous between `127.0.0.1`
+and `::1`; depending on the host Docker daemon's network driver and the
+container's `/etc/hosts`/resolver order, `wget` can attempt the IPv6
+address first against a server that isn't listening on it, stalling
+past the healthcheck's 3s `--timeout` on some setups -- a classic
+source of environment-dependent flakiness that a single sandbox won't
+necessarily exhibit.
+
+**Fixed**: point the healthcheck at `http://127.0.0.1:8080/` instead of
+`localhost`, switch to `wget -q --spider` (a lighter HEAD-style check
+that doesn't need to download the body) with an explicit `|| exit 1`,
+and add `--start-period=10s` so a slow first boot isn't counted against
+the `--retries` budget. Rebuilt the image fresh and confirmed
+`docker inspect`'s health status reaches `"healthy"` (`ExitCode: 0`)
+well inside the first interval.
+
+**Reason**: picked the safest fix that's correct regardless of whether
+this exact ambiguity was the user's actual failure mode -- pinning to
+an unambiguous loopback address and giving startup more slack can only
+help, never regress, a Docker healthcheck.
+
+## FIX-006: `web/src/api/schema.d.ts` was stale against `api/openapi.json`
+
+**Context**: CI's "schema.d.ts freshness" check on the `fix/local-run-
+polish` PR failed -- `web/src/api/schema.d.ts` didn't match
+`api/openapi.json`, missing the `EvalRunScopedResponse` type and a few
+new `EvalCaseResult` fields. Confirmed this predates this branch:
+`api/openapi.json` itself was last changed by `2a9ff18` ("Wave 3 Track
+A: tenant-scoped eval, ..."), already an ancestor of this branch's base
+commit (`7e45b3f`) -- Track A's PR updated `openapi.json` but its own
+`web/src/api/schema.d.ts` regeneration step was never run/committed.
+Not caused by, and unrelated to, any of this PR's six fix items.
+
+**Fixed**: ran `pnpm run gen:api` (`openapi-typescript
+../api/openapi.json -o src/api/schema.d.ts`) to regenerate the file;
+the diff is purely additive (new optional fields on `EvalCaseResult`,
+the new `EvalRunScopedResponse` type), `tsc -b` stays clean. Within
+scope (`web/`) and doesn't touch agent/retrieval/policy logic.
+
+**Reason**: safest option that actually turns this PR's CI green
+without touching anything outside the allowed edit paths -- regenerating
+a committed-but-generated file to match its already-correct source,
+rather than leaving an unrelated pre-existing CI failure blocking the
+merge.
