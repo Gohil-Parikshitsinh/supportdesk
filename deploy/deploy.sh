@@ -213,14 +213,29 @@ deploy_tag() {
     log "Running migrations (one-shot 'migrate' job)..."
     if ! compose "${tag}" run --rm migrate; then
         log "Migration FAILED for ${tag} -- not touching running containers."
-        if [ -n "${prev_owner_pw}" ] || [ -n "${prev_app_pw}" ]; then
-            log "Restoring the still-running (untouched) containers' previous role password(s), since this deploy's password sync already changed them in Postgres..."
-            apply_role_passwords "${tag}" "${prev_owner_pw}" "${prev_app_pw}"
-        fi
+        restore_previous_passwords_if_captured "${tag}" "${prev_owner_pw}" "${prev_app_pw}"
         return 1
     fi
     log "Rolling restart: api, worker, web, widget, caddy..."
-    compose "${tag}" up -d --remove-orphans --no-deps api worker web widget caddy
+    # Codex finding on this PR, round 5: this command's own exit status
+    # used to go unchecked. If it fails partway -- some, but not all, of
+    # these services actually recreated -- any pre-existing container
+    # left behind still needs the password restored above just as much
+    # as the migrate-failure case does (it's still running on its own
+    # old, now-stale-in-Postgres credentials).
+    if ! compose "${tag}" up -d --remove-orphans --no-deps api worker web widget caddy; then
+        log "Rolling restart FAILED for ${tag} -- some containers may not have been replaced."
+        restore_previous_passwords_if_captured "${tag}" "${prev_owner_pw}" "${prev_app_pw}"
+        return 1
+    fi
+}
+
+restore_previous_passwords_if_captured() {
+    local tag="$1" owner_pw="$2" app_pw="$3"
+    if [ -n "${owner_pw}" ] || [ -n "${app_pw}" ]; then
+        log "Restoring the still-running (untouched) containers' previous role password(s), since this deploy's password sync already changed them in Postgres..."
+        apply_role_passwords "${tag}" "${owner_pw}" "${app_pw}"
+    fi
 }
 
 log "Current tag on record: ${PREVIOUS_TAG:-<none>}"
@@ -251,7 +266,7 @@ if [ "${SKIP_BACKUP}" = false ] && [ -x "${SCRIPT_DIR}/backup.sh" ]; then
 fi
 
 if ! deploy_tag "${NEW_TAG}"; then
-    log "Deploy of ${NEW_TAG} aborted (migration failure) -- no containers were restarted."
+    log "Deploy of ${NEW_TAG} aborted (migration or rollout failure) -- see the log above for which."
     exit 1
 fi
 
