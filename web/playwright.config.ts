@@ -40,6 +40,11 @@ export default defineConfig({
   webServer: [
     {
       command: `pnpm run build && pnpm run preview -- --port ${DASHBOARD_PORT} --strictPort`,
+      // FIX-001: e2e always runs against MSW, regardless of whatever
+      // web/.env (now gitignored, defaults to false for the real Docker
+      // stack) does or doesn't say -- this is e2e's "own config" for
+      // mocks, independent of the app's real-stack default.
+      env: { VITE_USE_MOCKS: 'true' },
       port: DASHBOARD_PORT,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,

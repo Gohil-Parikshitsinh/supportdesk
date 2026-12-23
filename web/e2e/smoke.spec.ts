@@ -123,6 +123,22 @@ test.describe('SupportDesk smoke flow', () => {
     await expect(page.getByText('[1]')).toBeVisible()
   })
 
+  test('chat playground: one user message produces exactly one agent bubble (FIX-003)', async ({ page }) => {
+    // Regression test: message.final must replace the in-flight streaming
+    // bubble, not sit alongside it -- see docs/DECISIONS.md FIX-003.
+    // Every assistant bubble renders its own <StepTimeline>, so counting
+    // that test id is a reliable proxy for "how many assistant bubbles
+    // are on screen" without adding a new one.
+    await signIn(page)
+    await page.goto('/playground')
+    await page.getByRole('textbox', { name: 'Message' }).fill('Hello there')
+    await page.getByRole('textbox', { name: 'Message' }).press('Enter')
+    await expect(page.getByText(/demo reply in the Chat playground/i)).toBeVisible({ timeout: 10_000 })
+    // Give any would-be duplicate a moment to show up before asserting.
+    await page.waitForTimeout(500)
+    await expect(page.getByTestId('step-timeline')).toHaveCount(1)
+  })
+
   for (const { label, width, height } of [
     { label: 'mobile (375px)', width: 375, height: 812 },
     { label: 'desktop (1440px)', width: 1440, height: 900 },

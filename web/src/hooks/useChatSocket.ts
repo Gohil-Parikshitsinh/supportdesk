@@ -92,8 +92,15 @@ export function useChatSocket(initialConversationId?: string): ChatSocketState {
       } else if (parsed.type === 'message.final') {
         const result = parsed.result
         conversationIdRef.current = result.conversation_id
+        // FIX-003: capture the streaming id *before* clearing the ref below.
+        // `setMessages` only schedules this updater -- React runs it later,
+        // after this handler has already returned and `streamingIdRef.current`
+        // has been reset to null, so reading the ref live inside the updater
+        // filtered out nothing (every id !== null) and left the streaming
+        // bubble duplicated alongside the final one.
+        const streamingId = streamingIdRef.current
         setMessages((prev) => {
-          const withoutStreaming = prev.filter((m) => m.id !== streamingIdRef.current)
+          const withoutStreaming = prev.filter((m) => m.id !== streamingId)
           return [
             ...withoutStreaming,
             {

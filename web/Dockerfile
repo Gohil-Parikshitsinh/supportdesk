@@ -39,8 +39,13 @@ RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/conf.d /var/cache/ngin
     && touch /var/run/nginx.pid && chown nginx:nginx /var/run/nginx.pid
 USER 101
 EXPOSE 8080
-HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-    CMD ["wget", "-q", "-O-", "http://localhost:8080/"]
+# FIX-005: target 127.0.0.1, not localhost -- nginx.conf binds IPv4 only
+# ("listen 8080;", no "[::]:8080"), and "localhost" can resolve to ::1
+# first depending on the host's Docker network driver, making wget stall
+# past --timeout on some setups even though the app serves fine. See
+# docs/DECISIONS.md FIX-005.
+HEALTHCHECK --interval=10s --timeout=3s --retries=5 --start-period=10s \
+    CMD wget -q --spider http://127.0.0.1:8080/ || exit 1
 
 ARG GIT_SHA=unknown
 ARG VERSION=dev

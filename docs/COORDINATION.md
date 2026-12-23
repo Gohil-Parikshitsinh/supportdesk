@@ -1485,3 +1485,67 @@ independent verification found; Track B for the Radix-Portal
 theme-scoping bug the fresh UI reviewer found. Not merged into `main` --
 per the master prompt's own standing instruction, that is the user's
 call to make.
+
+## `fix/local-run-polish` (local-run bug-fix pass)
+
+Branched from `integration` at `7e45b3f` (which already carried a
+regenerated `worker/uv.lock` for CPU-only torch and `web/.env` with
+`VITE_USE_MOCKS=false`, both kept as-is). Fixed six items found running
+the app locally; see `docs/DECISIONS.md` FIX-001 through FIX-005 for
+the individual root causes and fixes (FIX-002 and FIX-004 are recorded
+inline in their commits/PR description, not as separate decisions, since
+neither needed a judgment call).
+
+**Verification, this exact branch, fresh volumes**:
+- `ruff check` (api + worker) / `mypy app` (api) / `mypy .` (worker) --
+  all clean.
+- `uv run --frozen --no-sync pytest -q` (api, `LLM_PROVIDER=fake
+  RETRIEVAL_FAKE_PROVIDERS=true`, standalone postgres+redis) -- **325
+  passed**.
+- `web`: `pnpm run typecheck` clean, `pnpm run lint` clean (pre-existing
+  warnings only, none in touched files), `pnpm run test` -- **43/43**
+  Vitest (including the new FIX-003 regression test, independently
+  confirmed to fail against the reverted/broken hook and pass against
+  the fix), `pnpm run e2e -- --trace off` -- **34/34** Playwright+axe
+  (including the new FIX-003 e2e test).
+- `docker compose down -v`, then every service except `worker` rebuilt
+  and brought up fresh (`postgres`, `redis`, `api`, `web`, the 3 mock
+  tenants): all 7 report **healthy** in `docker compose ps`, `web`
+  included, confirming FIX-005's healthcheck fix holds under a real
+  `docker compose up --build`.
+- `make seed` (DB/Redis URLs overridden to `localhost` for the host-run
+  script): 3 tenants created, 12 documents uploaded.
+- Live browser check (Playwright, against the real running stack, no
+  mocks): signed in with the Kapda admin key, opened `/playground`,
+  confirmed the corrected subtitle text, confirmed no "mock"/"demo
+  reply" text anywhere on the page, sent a chat message and confirmed
+  **exactly one** `step-timeline` (agent bubble) renders -- FIX-003
+  holds against the real backend, not just the mock. Also confirmed the
+  Webhooks "Add webhook" dialog's checkbox computed `accent-color` is
+  `rgb(31, 122, 92)` (the primary green token) on this live stack.
+
+**Needs your action -- `worker` cannot be built in this sandbox**: the
+`worker` image's build still needs the real CPU-only torch wheel
+(`torch==2.16.0+cpu`), and this sandbox's network now blocks
+`download-r2.pytorch.org` (the CDN host the plain `download.pytorch.org`
+registry redirects wheel downloads to) in addition to the
+already-known-blocked `download.pytorch.org` itself -- `uv sync
+--frozen --package supportdesk-worker` fails with a DNS/tunnel error on
+that host, and so does `docker compose up -d --build` for the `worker`
+service specifically (every other service builds and runs fine). This
+is a pre-existing sandbox network restriction, unrelated to any of the
+six fix items above -- it is not something these fixes caused or can
+fix. Practical effect on this verification: with `RETRIEVAL_FAKE_PROVIDERS=true`
+the API itself needs no running worker for the chat/retrieve path, so
+everything above was verified without one; `make seed`'s uploaded
+documents stay at `status: uploaded` (never reach `ready`) since nothing
+is running `ingest_document`, so a live chat against the seeded Kapda
+tenant currently gets **0 retrieved sources** and hands off to a human
+(low confidence) rather than returning real document citations -- not
+because of a product bug, but because no document has actually been
+chunked/embedded in this sandbox. On a machine that can reach
+`download-r2.pytorch.org` (or with `worker/uv.lock` regenerated against
+a reachable torch index), building+running `worker` and re-running
+`make seed` should let ingestion complete and citations appear; this
+could not be confirmed in this sandbox and needs to be checked where
+`worker` can actually build.
