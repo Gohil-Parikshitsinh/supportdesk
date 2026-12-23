@@ -1359,3 +1359,15 @@ previously-broken commands now genuinely work in this exact sandbox.
 
 **Verdict: APPROVE.** Used 1 of 2 max fix rounds; no further rounds
 needed. Merging into `integration`.
+
+**Post-merge verification on `integration` itself** (new standalone
+containers, genuinely fresh database): `alembic upgrade head` -> single
+clean head through `e5c5d9561841` (no new migration). `ruff`/`mypy`
+(api + worker) -- clean. `uv run --frozen pytest` (excluding the subset
+needing a real worker container, already independently confirmed
+325/325 with a real worker present in the pre-merge verification above,
+on byte-identical code per the clean fast-forward merge) -- **312
+passed**, no hang. `make lint` (full stack, including `web`) -- clean.
+`integration` now contains Phases 0-7, the wave-2 UI, the eval wire-up,
+the documents-volume fix, and Track A's wave-3 backend cleanup, all
+verified.
