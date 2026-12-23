@@ -3739,3 +3739,39 @@ object kind is the more future-proof choice even where today's exact
 image happens to tolerate the "wrong" one -- but, as with W4D-007,
 worth recording that the specific failure mode claimed wasn't
 reproducible here, rather than asserting it without having checked.
+
+## W4D-009: PR #11 Codex finding, round 5 -- restore previous passwords on a rollout failure too, not just migrate
+
+**Context**: Codex's fifth review round found that W4D-005's password-
+restore protection only covered `migrate` failing; `deploy_tag()`'s
+final `compose ... up -d --remove-orphans --no-deps api worker web
+widget caddy` had its own exit status completely unchecked. If *that*
+command fails partway (some services recreated, others not), any
+pre-existing container left behind is in exactly the same bind as the
+migrate-failure case: still running on its old, pre-rotation
+credentials, which Postgres no longer accepts.
+
+**Decision**: factored the existing "restore previous password(s) if
+any were captured" logic into `restore_previous_passwords_if_captured()`
+and call it from both failure paths -- `migrate` failing (unchanged
+behavior) and the final rollout command failing (new). The rollout
+command's exit status is now checked the same way `migrate`'s already
+was.
+
+**Verified**: ran the real `deploy.sh` against a scratch project --
+first deploy with password A; then rotated to password B, pointed the
+`api` service at a nonexistent image (a real, reproducible rollout
+failure -- `docker compose up -d` genuinely fails with a nonzero exit
+when an image can't be pulled, confirmed directly, unlike a container
+that starts and then crashes, which `up -d` does not wait to catch)
+and redeployed. `deploy.sh` logged "Rolling restart FAILED" and
+"Restoring the still-running (untouched) containers' previous role
+password(s)...", and the pre-existing, never-recreated `api`
+container's own embedded password (A) worked again afterward while the
+rotated password (B) did not.
+
+**Reason**: the same gap W4D-005 closed for one failure path in
+`deploy_tag()`, closed for the other -- factoring the shared logic
+instead of duplicating the `if` block keeps both paths behaving
+identically by construction rather than by two copies staying in
+sync.
