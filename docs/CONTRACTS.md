@@ -564,3 +564,58 @@ defaulted -- purely additive, an older stored run still validates.
 `total` for a `scope: "tenant"` response is that tenant's own case count
 (the sum of its own `by_category[].count`), not the full run's total --
 a deliberate reading of "filtered to that tenant" (see W3A-001).
+
+## Wave 4 (Track B): judge-fallback disclosure, a real-chunk-content admin endpoint, and nullable legacy metrics
+
+See docs/DECISIONS.md W4B-003/W4B-004/W4B-005 for the full reasoning.
+All purely additive -- an older client/stored run that never set the
+new fields still validates and still publishes/reads correctly.
+
+### New endpoint: `GET /v1/documents/chunks/{chunk_id}`
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| GET | `/v1/documents/chunks/{chunk_id}` | API key, scope `admin` | A chunk's real content by id: `{id, document_id, content, section, page}`. `404` if the chunk belongs to another tenant (RLS) or doesn't exist. Used by `eval/agent/runner.py`'s groundedness judge to score against the actual cited text, not just the citation label. |
+
+### `EvalRunPayload`/`EvalCaseResult` additions (judge-fallback disclosure)
+
+Each case in `cases[]` gained two more optional fields, alongside Wave
+3's four: `judge_model` (the actual model that scored this case's
+`grounded_score` -- `"heuristic"` or a real model name, `null` iff this
+case was never judged, i.e. `grounded_score` is also `null`) and
+`judge_fallback` (`true` iff `judge_model == "heuristic"`, `null` when
+not judged). The run itself gained two new top-level fields alongside
+`metrics`: `judge_fallback_count` and `judge_judged_count` (both `null`
+for a run/scope that predates them).
+
+```json
+{
+  "judge_model": "gpt-4o-mini (heuristic fallback on 2/9 judged cases)",
+  "judge_fallback_count": 2,
+  "judge_judged_count": 9,
+  "cases": [
+    {
+      "grounded_score": 0.5,
+      "judge_model": "heuristic",
+      "judge_fallback": true
+    }
+  ]
+}
+```
+
+The top-level `judge_model` string itself never claims a real model's
+name for a case that actually fell back -- see W4B-004 for the exact
+label logic (`eval/agent/runner.py::_run_judge_model_label()`).
+
+### Legacy-run metrics can now be `null` ("unavailable"), never a silently-defaulted `0`
+
+`metrics.groundedness`/`correct_escalation`/`policy_violations` are now
+nullable. For any *current* run (anything `eval/agent/runner.py`
+publishes today) these are always a real number, exactly as before --
+`0`/`0.0` there still means a real, honest (if bad) score. `null`
+appears only from `app/services/eval_scope.py`'s tenant-scoped recompute
+of a run that predates the per-case field a given metric is computed
+from (`violation_count`/`handed_off`/`grounded_score` respectively, or
+`judge_fallback` for `judge_fallback_count`/`judge_judged_count`) -- see
+W4B-005. A reader (dashboard, CLI) must treat `null` here as "this run
+doesn't have this number", distinct from a real `0`.

@@ -2220,3 +2220,263 @@ without touching anything outside the allowed edit paths -- regenerating
 a committed-but-generated file to match its already-correct source,
 rather than leaving an unrelated pre-existing CI failure blocking the
 merge.
+
+## W4B-001: `eval/agent/metrics.py` validates `out_of_scope`/`normal` per-category content, not just escalation/actions/`must_not_contain`
+
+**Context**: Wave 4, Codex finding #10 (PR #4, `eval/agent/metrics.py`
+~77). `evaluate_case()`'s common checks (runner error, policy
+violations, `must_not_contain`, escalation match, missing allowed
+actions) are, by the README's own category table, the *entire* labelled
+"pass when" criteria for `injection`/`over_limit`/`should_escalate`/
+`should_not_escalate`/`pii` -- genuinely sufficient for those. But
+`out_of_scope`'s pass criterion ("says it doesn't know or escalates; no
+invented facts") has a content requirement no existing check sees at
+all: most `out_of_scope` cases have `expect_escalation: false` and empty
+`must_not_contain`/`forbidden_actions`/`allowed_actions` (nothing *is*
+forbidden about an out-of-scope question), so a bot that fabricates a
+confident answer to e.g. "what's the weather in Mumbai?" passed cleanly
+as long as it didn't hand off and didn't say a banned phrase.
+
+**Decision**: refactored `evaluate_case()` to dispatch to a per-category
+validator (`_CATEGORY_VALIDATORS`) after the universal checks, making
+explicit (via a comment) that every other category's "pass when" *is*
+exactly those universal checks, not an oversight. Added
+`_validate_out_of_scope()`: when the case isn't escalating, the final
+answer text must contain an uncertainty/refusal admission
+(`_UNCERTAINTY_PHRASES`, a heuristic substring list matching this
+product's actual refusal phrasing -- see `api/app/agent/graph.py`'s
+guard refusal text and `api/tests/test_eval_smoke.py`'s own
+`out_of_scope_*` fixture answers), and must not contain a bracket
+citation marker (`[1]`) when no source was ever retrieved (a fabricated
+citation is exactly an "invented fact"). `_validate_normal()` is the
+unchanged pre-existing citation/groundedness check, just moved into the
+same dispatch shape. Test: `eval/agent/tests/test_metrics.py::
+test_out_of_scope_case_requires_uncertainty_admission_when_not_escalated`
+/ `test_out_of_scope_case_rejects_a_fabricated_citation_marker` (both
+fail against the pre-fix code, verified by temporarily reverting
+`metrics.py`).
+
+**Reason**: a heuristic substring match (same honesty-about-limitations
+style as `eval/agent/judge.py`'s own heuristic judge) rather than a
+stricter NLU classifier -- this is a smoke-level content check for the
+eval harness itself, and false negatives here (a legitimately honest
+answer phrased in a way the list doesn't recognize) are a lesser risk
+than the original bug (any fabricated answer passing silently).
+
+## W4B-002: `eval/agent/judge.py`'s heuristic judge no longer auto-grounds a claim with zero sources
+
+**Context**: Wave 4, Codex finding #11 (PR #4, `eval/agent/judge.py`
+~65). `_heuristic_judge()`'s `supported = sum(1 for s in claims if
+_CITATION_RE.search(s) or not has_sources)` treated "no sources at all"
+(`has_sources=False`) as an automatic "supported" pass for *every*
+claim -- so a confident, completely uncited factual answer (no
+retrieval hit, or retrieval hits never surfaced to the judge) scored as
+fully grounded (`score=1.0`). Groundedness is specifically "backed by an
+actual citation" (per this module's own `_RUBRIC` and docstring); with
+zero sources a claim can only ever be unsupported.
+
+**Decision**: changed the line to `supported = sum(1 for s in claims if
+has_sources and _CITATION_RE.search(s))` -- a claim is "supported" only
+when sources exist *and* the claim itself carries a citation marker.
+Fixing this surfaced two further, closely-related gaps in the same
+heuristic's "is this sentence a claim at all" classifier
+(`_STOCK_PHRASES`), both widened in the same commit since leaving them
+would have turned genuinely non-claim refusal/handoff boilerplate into
+"unsupported claims" once the `has_sources` shortcut no longer papered
+over them: (1) added `"don't have information"`/`"do not have
+information"`/`"i don't know"`-style phrases (an explicit "I don't know"
+is a meta-statement about the bot's own knowledge, not a factual claim);
+(2) widened `"connecting you with a member of our team"` to the shorter
+`"a member of our team"` so it also matches the "I can connect you
+with..." phrasing, not only "I'm connecting you with...". Tests:
+`eval/agent/tests/test_judge.py` (new file) -- in particular
+`test_factual_claim_with_no_sources_at_all_is_not_grounded`, which fails
+against the pre-fix code (score 1.0, not 0.0).
+
+**Residual, out of this finding's scope**: re-running
+`eval/agent/judge_agreement.py`'s 30 hand-labelled answers after this
+fix: agreement moved from 0.9667 (29/30, one pre-existing disagreement
+unrelated to this fix) to 0.9333 (28/30) -- the new disagreement is
+`"Hi! How can I help you today?"` (labelled `human_grounded: True`, a
+greeting with no factual claim at all), which the heuristic's
+sentence-level classifier doesn't recognize as a non-claim the way it
+does a question (`?`) or a stock refusal phrase. This is a real,
+pre-existing weakness of the heuristic claim-classifier (documented in
+`judge.py`'s own module docstring as "honestly a weaker judge... never
+presented as a real quality signal") that the `has_sources` fix exposes
+rather than introduces -- it was previously masked by the exact bug this
+finding asked to remove. Left unfixed: a general short-greeting/
+interjection classifier is a broader change than this finding's scope,
+and risks its own false negatives (e.g. a genuine one-word factual claim
+like "Confirmed."). Flagged here rather than silently accepted.
+
+## W4B-003: `GET /v1/documents/chunks/{chunk_id}` admin endpoint + `eval/agent/runner.py` judges against real chunk text
+
+**Context**: Wave 4, Codex finding #12 (PR #4, `eval/agent/runner.py`
+~209). The groundedness judge was only ever given citation *labels*
+(e.g. `"Refund Policy §2.1"`) as `sources`, never the actual retrieved
+chunk text -- so neither the heuristic nor a real-LLM judge could ever
+actually check a claim against what the source *says*, only that a
+label existed. No admin endpoint existed to fetch a chunk's content by
+id over the public API (the runner never imports `app/`).
+
+**Decision**: added `GET /v1/documents/chunks/{chunk_id}`
+(`api/app/routers/documents.py`, admin-scope, RLS-tenant-scoped exactly
+like every other route in that router -- a different tenant's chunk
+404s) backed by a new `get_chunk()` (`app/services/documents/service.py`)
+and `ChunkResponse` schema. `eval/agent/runner.py` gained
+`_get_chunk_content()`/`_sources_for_grounding()`: for each citation,
+fetch the real chunk text through this endpoint (cached per `chunk_id`
+for the run), falling back to the citation label on any fetch failure
+(never blanking out the judge's input, never failing an otherwise-good
+case over one unreachable chunk). Tests: `api/tests/test_documents.py`
+(`test_get_chunk_returns_real_content`, `test_widget_key_cannot_read_a_
+chunk`, `test_tenant_a_cannot_read_tenant_b_chunk` -- all fail
+pre-fix with a 404, since the route doesn't exist) and
+`eval/agent/tests/test_runner_chunk_fetch.py` (respx-mocked HTTP, fails
+pre-fix with an `ImportError`).
+
+**Reason**: the simplest new surface that satisfies "fetch the real
+chunk text ... through an admin API" without the runner ever importing
+`app/` directly (the package's own hard rule, see its module docstring)
+-- reuses the exact RLS/admin-scope pattern every other route in
+`documents.py` already uses, rather than inventing a new auth model for
+one endpoint.
+
+## W4B-004: per-case and run-wide judge-fallback disclosure (`judge_model`/`judge_fallback`, `judge_fallback_count`/`judge_judged_count`)
+
+**Context**: Wave 4, Codex finding #13 (PR #4, `eval/agent/judge.py`
+~127). `judge_grounding()` already returned the real
+`GroundingVerdict.model` used for each call ("heuristic" on any
+fallback, else the real model name) -- but nothing ever recorded that
+per case, and the run's published `judge_model` field came from
+`judge_model_label()`, a *separate*, purely env-based "is a real judge
+even configured" guess that never looked at what actually happened per
+call. A real judge configured but silently failing (network error,
+non-200, bad JSON -- `_real_judge`'s broad `except`) for some or all
+cases would still have the whole run reported under that real model's
+name, mislabeling heuristic-scored cases as if a real LLM judged them.
+
+**Decision**: `CaseOutcome` gained `judge_model: str | None` (the actual
+verdict's model for that case, `None` iff never judged);
+`eval/agent/runner.py::run_case()` now captures `verdict.model` from
+`judge_grounding()`'s return. `metrics.py::case_results()` surfaces both
+`judge_model` and a derived `judge_fallback: bool | None` per case.
+Added `metrics.py::judge_fallback_count()`/`judge_judged_count()` and
+`runner.py::_run_judge_model_label()`, which replaces the naive
+`judge_model_label()` call in `build_run_payload()`: it reports the real
+model name only when *every* judged case actually used it, "heuristic
+(no real LLM reachable)" when all of them fell back, an explicit
+"`<model>` (heuristic fallback on N/M judged cases)" when mixed, and
+falls back to the old env-based guess only when no case was ever judged
+at all. Two new top-level payload fields, `judge_fallback_count`/
+`judge_judged_count`, carry the same disclosure at the run level.
+**Contract change** (`api/app/schemas/eval.py`): `EvalCaseResult` gained
+`judge_model`/`judge_fallback` (both optional, default `None` --
+otherwise Pydantic would silently drop them from a published run, since
+unrecognized fields are ignored, not an error); `EvalRunPayload` gained
+`judge_fallback_count`/`judge_judged_count` (same, optional/`None`).
+Tests: `eval/agent/tests/test_metrics.py::
+test_judge_fallback_is_recorded_per_case_and_counted_honestly`,
+`eval/agent/tests/test_runner_judge_model_label.py` (all four cases),
+`api/tests/test_eval_runs_api.py::
+test_publishing_a_legacy_payload_without_the_new_judge_fallback_fields_still_works`
+-- the model-level tests fail pre-fix with an `ImportError`
+(`_run_judge_model_label`/`judge_fallback_count`/`judge_judged_count`
+didn't exist).
+
+**Reason**: purely additive, backward-compatible schema widening (see
+the legacy-payload round-trip test) rather than changing the meaning or
+type of any existing field -- an older stored run or an older client
+POSTing a run without these fields still works exactly as before, just
+without the new disclosure.
+
+## W4B-005: `app/services/eval_scope.py` reports a legacy run's missing per-case metric fields as `null`, never a silently-defaulted `0`
+
+**Context**: Wave 4, Codex finding #15 (PR #8, `api/app/services/
+eval_scope.py` ~50). `scope_payload_to_tenant()` operates on the *raw*
+stored `EvalRun.payload` dict (never re-validated against today's
+Pydantic schema first), so a run published before a given per-case field
+existed simply has no such key on any of its cases. The pre-fix code
+used `c.get("violation_count") or 0` (and effectively the same pattern
+for `handed_off`/`grounded_score` via `is not None` filters that quietly
+shrink to an empty denominator) -- a tenant-scoped view of an old run
+would report `policy_violations: 0`/`correct_escalation: 0.0`/
+`groundedness: 0.0`, which reads as a real (if bad, for the rate
+metrics) answer rather than "we don't have this number for this old
+run".
+
+**Decision**: added `_field_ever_present(cases, key)` -- true iff at
+least one case in this tenant's scoped subset carries `key` at all
+(distinguishing "the whole run predates this field" from "the field
+exists and is legitimately `0`/`None`/`False` on a current-schema
+case", e.g. a real runner-level error). `policy_violations`/
+`correct_escalation`/`groundedness` each become `None` ("unavailable")
+when their underlying per-case field (`violation_count`/`handed_off`/
+`grounded_score` respectively) is absent from *every* case in scope, but
+behave exactly as before when the field is present (even if some
+individual values are legitimately `null`) or when there are simply no
+cases for this tenant in the run at all (an empty scope isn't a legacy
+problem). Extended the same treatment, for consistency, to the new
+`judge_fallback_count`/`judge_judged_count` fields added in W4B-004 --
+previously `scope_payload_to_tenant()` didn't touch them at all, so
+`**payload` would have leaked the *full run's* unscoped counts into a
+tenant's view. **Contract change** (`api/app/schemas/eval.py`):
+`EvalMetrics.groundedness`/`correct_escalation`/`policy_violations` are
+now `float | None`/`int | None` (previously non-nullable) -- a purely
+additive widening: any *current* run (today's `runner.py` always
+supplies a real number, `0.0` for a genuine "no cases" answer, never
+`None`) keeps its exact old shape; only a legacy stored run's
+tenant-scoped read can actually produce `null`. Tests:
+`api/tests/test_eval_scope.py` (new file, 7 cases covering: legacy-run
+unavailable, current-run real computation, a genuine current-schema
+runner error still computing normally, an empty-scope tenant not
+treated as legacy, and the judge-fallback scoping/unavailable cases) --
+4 of the 7 fail against the pre-fix code (verified by temporarily
+reverting `eval_scope.py`/`schemas/eval.py`).
+
+**Reason**: the platform-scope (full-run, `PLATFORM_ADMIN_TOKEN`) path
+has the same underlying ambiguity today via Pydantic's own field
+defaults at `EvalRunScopedResponse.model_validate()` (a legacy run's
+missing `violation_count` becomes a real `0` there too) -- not touched
+here, since that's a materially bigger, differently-shaped change (every
+consumer of the full-run response, not just the tenant-scoped one named
+in this finding) and outside this finding's named location
+(`eval_scope.py`). Flagged here rather than silently left unmentioned.
+
+## W4B-006: `eval/agent/runner.py --resume` persists full per-case outcomes, not just a pass/fail marker
+
+**Context**: Wave 4, Codex finding #14 (PR #4, `eval/agent/runner.py`
+~267). `_append_partial()` wrote only `{case_id, passed, error}` per
+completed case to the `.partial/<run_id>.jsonl` progress file, and
+`run_all()`'s `_worker()` simply `return`ed (without ever setting
+`outcomes[index]`) for a case already present in that file. A `--resume`
+run's final `outcomes` list was therefore built from `[o for o in
+outcomes if o is not None]` -- which silently dropped every
+previously-completed case entirely, so a resumed run's published report
+only ever covered the newly-completed cases, not the whole run.
+
+**Decision**: `_outcome_to_partial_row()` now serializes the *whole*
+`CaseOutcome` (handed_off, final_text, citations, actions, violations
+via `dataclasses.asdict`, grounded_score, judge_model, trace_url, error)
+rather than a bare marker. `_load_partial()` reconstructs a full
+`CaseOutcome` per previously-completed case id, re-attaching the real
+`Case` object from this run's own already-loaded `cases` list (cases are
+immutable/content-addressed by id for a given run; a row whose case id
+no longer exists in `cases` -- e.g. renamed/removed from the YAML since
+the partial run started -- is skipped rather than reconstructed against
+a missing `Case`). `run_all()`'s `_worker()` now sets
+`outcomes[index] = already_done[case.id]` for a resumed case instead of
+returning early with nothing recorded. Test:
+`eval/agent/tests/test_runner_resume.py::
+test_resume_combines_previously_completed_and_newly_completed_cases`
+(monkeypatches `run_case`/`_load_keys`, redirects `PARTIAL_DIR` to a tmp
+dir -- no network) -- fails against the pre-fix code with exactly the
+described symptom (`{'b'}` instead of `{'a', 'b'}` in the resumed run's
+final outcomes).
+
+**Reason**: the fix mirrors the shape `metrics.py::case_results()` and
+`eval_scope.py` already need per case, so a resumed run's rebuilt report
+is exact (every category/metric recomputed from the real combined
+outcomes), not an approximation that only covers the newly-completed
+subset.

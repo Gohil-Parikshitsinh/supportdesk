@@ -9,12 +9,13 @@ from app.core.errors import AppError
 from app.core.security import ADMIN_SCOPE
 from app.db.session import get_db
 from app.schemas.common import error_responses
-from app.schemas.document import DocumentListResponse, DocumentResponse
+from app.schemas.document import ChunkResponse, DocumentListResponse, DocumentResponse
 from app.services.documents.service import (
     FileTooLargeError,
     UnsupportedFileTypeError,
     create_document,
     delete_document,
+    get_chunk,
     get_document,
     list_documents,
 )
@@ -95,6 +96,28 @@ async def get_document_endpoint(
     if document is None:
         raise AppError(404, "not_found", "Document not found")
     return DocumentResponse.model_validate(document)
+
+
+@router.get(
+    "/chunks/{chunk_id}",
+    response_model=ChunkResponse,
+    responses=error_responses(401, 403, 404),
+)
+async def get_chunk_endpoint(
+    chunk_id: uuid.UUID,
+    auth: AuthContext = Depends(require_scope(ADMIN_SCOPE)),
+    session: AsyncSession = Depends(get_db),
+) -> ChunkResponse:
+    """W4B-003 (Codex finding #12): the only way to get a chunk's real
+    content over the public API (rather than just its citation label) --
+    used by eval/agent/runner.py's groundedness judge. Tenant-scoped via
+    RLS (same `session`/auth pattern as every other route in this
+    router); a chunk belonging to a different tenant 404s exactly like a
+    document would."""
+    chunk = await get_chunk(session, chunk_id)
+    if chunk is None:
+        raise AppError(404, "not_found", "Chunk not found")
+    return ChunkResponse.model_validate(chunk)
 
 
 @router.delete(

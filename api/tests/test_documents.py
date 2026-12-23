@@ -18,6 +18,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.db.session import get_session_factory, set_tenant_context
 from app.models.audit_log import AuditLog
+from tests.retrieval_helpers import insert_chunk, insert_document
 
 
 def _admin_headers(tenant: dict) -> dict[str, str]:
@@ -144,6 +145,73 @@ async def test_reuploading_same_filename_replaces_in_place(
 
     listed = await client.get("/v1/documents", headers=headers)
     assert listed.json()["total"] == 1
+
+
+async def test_get_chunk_returns_real_content(client: httpx.AsyncClient, tenant_factory) -> None:
+    """Codex finding #12: the only way to get a chunk's real content over
+    the public API -- `eval/agent/runner.py`'s groundedness judge uses
+    this (via its own `chunk_id` + admin key) instead of just the
+    citation label."""
+    tenant = await tenant_factory()
+    tenant_id = uuid.UUID(tenant["tenant_id"])
+    session_factory = get_session_factory()
+    document_id = await insert_document(
+        session_factory, tenant_id=tenant_id, filename="refund-policy.pdf"
+    )
+    chunk_id = await insert_chunk(
+        session_factory,
+        tenant_id=tenant_id,
+        document_id=document_id,
+        content="Refunds must be requested within 7 days of delivery.",
+        section="2.1",
+        page=1,
+    )
+
+    resp = await client.get(f"/v1/documents/chunks/{chunk_id}", headers=_admin_headers(tenant))
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["content"] == "Refunds must be requested within 7 days of delivery."
+    assert body["document_id"] == str(document_id)
+    assert body["section"] == "2.1"
+    assert body["page"] == 1
+
+
+async def test_widget_key_cannot_read_a_chunk(client: httpx.AsyncClient, tenant_factory) -> None:
+    tenant = await tenant_factory()
+    tenant_id = uuid.UUID(tenant["tenant_id"])
+    session_factory = get_session_factory()
+    document_id = await insert_document(session_factory, tenant_id=tenant_id)
+    chunk_id = await insert_chunk(
+        session_factory, tenant_id=tenant_id, document_id=document_id, content="secret policy text"
+    )
+    widget_key = await _issue_widget_key(client, tenant)
+
+    resp = await client.get(
+        f"/v1/documents/chunks/{chunk_id}", headers={"Authorization": f"Bearer {widget_key}"}
+    )
+
+    assert resp.status_code == 403
+
+
+async def test_tenant_a_cannot_read_tenant_b_chunk(
+    client: httpx.AsyncClient, tenant_factory
+) -> None:
+    tenant_a = await tenant_factory()
+    tenant_b = await tenant_factory()
+    session_factory = get_session_factory()
+    tenant_b_id = uuid.UUID(tenant_b["tenant_id"])
+    document_id = await insert_document(session_factory, tenant_id=tenant_b_id)
+    chunk_id = await insert_chunk(
+        session_factory,
+        tenant_id=tenant_b_id,
+        document_id=document_id,
+        content="tenant b's own text",
+    )
+
+    resp = await client.get(f"/v1/documents/chunks/{chunk_id}", headers=_admin_headers(tenant_a))
+
+    assert resp.status_code == 404
 
 
 async def test_tenant_a_cannot_see_or_delete_tenant_b_document(

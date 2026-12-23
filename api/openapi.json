@@ -358,6 +358,56 @@
         "title": "ChatMessageRequest",
         "type": "object"
       },
+      "ChunkResponse": {
+        "description": "W4B-003: a chunk's real content by id, for\n`GET /v1/documents/chunks/{chunk_id}` -- see docs/DECISIONS.md\nW4B-003 and eval/agent/runner.py's use of this to judge groundedness\nagainst the actual cited text, not just the citation label.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
+          }
+        },
+        "required": [
+          "id",
+          "document_id",
+          "content",
+          "section",
+          "page"
+        ],
+        "title": "ChunkResponse",
+        "type": "object"
+      },
       "Citation": {
         "description": "Matches `app/schemas/retrieval.py::CitationOut` exactly (see\ndocs/CONTRACTS.md \"Phase 1: Retrieval\" -> citation shape). Defined\nagain here (not imported) because `app/contracts/` must not depend on\n`app/schemas/` -- Phase 5 is expected to depend on `app/contracts/`\nalone. `app/agent/integrations.py` converts between the two.",
         "properties": {
@@ -871,6 +921,28 @@
             "title": "Id",
             "type": "string"
           },
+          "judge_fallback": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Fallback"
+          },
+          "judge_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Model"
+          },
           "passed": {
             "title": "Passed",
             "type": "boolean"
@@ -931,28 +1003,44 @@
       "EvalMetrics": {
         "properties": {
           "correct_escalation": {
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "title": "Correct Escalation",
-            "type": "number"
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correct Escalation"
           },
           "groundedness": {
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "title": "Groundedness",
-            "type": "number"
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Groundedness"
           },
           "policy_violations": {
-            "minimum": 0.0,
-            "title": "Policy Violations",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Violations"
           }
         },
-        "required": [
-          "groundedness",
-          "correct_escalation",
-          "policy_violations"
-        ],
         "title": "EvalMetrics",
         "type": "object"
       },
@@ -977,6 +1065,28 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "judge_fallback_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Fallback Count"
+          },
+          "judge_judged_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Judged Count"
           },
           "judge_model": {
             "title": "Judge Model",
@@ -1031,6 +1141,28 @@
             "title": "Created At",
             "type": "string"
           },
+          "judge_fallback_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Fallback Count"
+          },
+          "judge_judged_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Judged Count"
+          },
           "judge_model": {
             "title": "Judge Model",
             "type": "string"
@@ -1083,6 +1215,28 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "judge_fallback_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Fallback Count"
+          },
+          "judge_judged_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Judged Count"
           },
           "judge_model": {
             "title": "Judge Model",
@@ -3800,6 +3954,96 @@
           }
         },
         "summary": "Upload Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/documents/chunks/{chunk_id}": {
+      "get": {
+        "description": "W4B-003 (Codex finding #12): the only way to get a chunk's real\ncontent over the public API (rather than just its citation label) --\nused by eval/agent/runner.py's groundedness judge. Tenant-scoped via\nRLS (same `session`/auth pattern as every other route in this\nrouter); a chunk belonging to a different tenant 404s exactly like a\ndocument would.",
+        "operationId": "get_chunk_endpoint_v1_documents_chunks__chunk_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "chunk_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Chunk Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChunkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Chunk Endpoint",
         "tags": [
           "documents"
         ]

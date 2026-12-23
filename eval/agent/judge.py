@@ -33,10 +33,29 @@ import httpx
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _CITATION_RE = re.compile(r"\[\d+\]")
 _STOCK_PHRASES = (
-    "connecting you with a member of our team",
+    # "a member of our team" (not the longer "connecting you with a
+    # member of our team") so it matches both "I'm connecting you with"
+    # and "I can connect you with" phrasings of the same handoff
+    # boilerplate -- the narrower phrase used to miss the latter, which
+    # the `has_sources` fix below would otherwise have mis-scored as an
+    # unsupported claim.
+    "a member of our team",
     "not able to help with that request",
     "not sure about that yet",
     "let me connect you",
+    # W4B-002: an explicit "I don't know" admission is a meta-statement
+    # about the bot's own knowledge, not a factual claim about the
+    # world -- it must stay vacuously grounded (no claim, nothing to
+    # support) rather than being treated as an unsupported claim now that
+    # `_heuristic_judge` no longer auto-passes a no-source answer (see
+    # the `has_sources` fix below and eval/agent/judge_agreement.py's
+    # own hand-labelled "explicit uncertainty, no invented facts" cases).
+    "don't have information",
+    "do not have information",
+    "don't have enough information",
+    "do not have enough information",
+    "i don't know",
+    "i do not know",
 )
 
 
@@ -62,7 +81,13 @@ def _heuristic_judge(answer_text: str, *, has_sources: bool) -> GroundingVerdict
     claims = [s for s in sentences if _is_claim(s)]
     if not claims:
         return GroundingVerdict(score=1.0, total_claims=0, supported_claims=0, model="heuristic")
-    supported = sum(1 for s in claims if _CITATION_RE.search(s) or not has_sources)
+    # W4B-002 (Codex finding #11): `has_sources` used to be an automatic
+    # "supported" pass for every claim (`or not has_sources`) -- meaning a
+    # factual-sounding answer given with *zero* cited sources (no citation
+    # trail at all) scored as fully grounded. Groundedness means "backed
+    # by an actual citation", so with no sources at all a claim can only
+    # ever be unsupported -- never auto-pass.
+    supported = sum(1 for s in claims if has_sources and _CITATION_RE.search(s))
     return GroundingVerdict(
         score=supported / len(claims),
         total_claims=len(claims),

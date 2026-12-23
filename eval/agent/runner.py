@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import pathlib
@@ -46,9 +47,11 @@ from metrics import (  # noqa: E402
     case_results,
     correct_escalation_rate,
     groundedness_rate,
+    judge_fallback_count,
+    judge_judged_count,
     policy_violation_count,
 )
-from policy_check import check_actions  # noqa: E402
+from policy_check import Violation, check_actions  # noqa: E402
 
 AGENT_DIR = pathlib.Path(__file__).resolve().parent
 RESULTS_DIR = AGENT_DIR / "results"
@@ -152,6 +155,64 @@ async def _get_active_config(
 
 _config_cache: dict[str, dict[str, Any]] = {}
 
+# W4B-003 (Codex finding #12): `chunk_id` -> real chunk content, so every
+# case run against the same chunk only ever fetches it once. Keyed by the
+# chunk_id string (not the tenant), which is fine: chunk ids are globally
+# unique (see app/models/chunk.py's UUID pk), and the admin key used to
+# fetch it is always that citation's own tenant's key (see
+# `_sources_for_grounding`'s caller).
+_chunk_content_cache: dict[str, str] = {}
+
+
+async def _get_chunk_content(
+    client: httpx.AsyncClient, base_url: str, admin_key: str, chunk_id: str
+) -> str | None:
+    """Real chunk text for one citation's `chunk_id`, via the admin-only
+    `GET /v1/documents/chunks/{chunk_id}` endpoint (app/routers/
+    documents.py) -- added for this exact purpose: judging groundedness
+    against what the source actually says, not just its citation label
+    (see eval/agent/judge.py and docs/DECISIONS.md W4B-003). Returns
+    `None` (never raises) on any failure -- the caller falls back to the
+    citation label so one missing/unreachable chunk never fails an
+    otherwise-good run."""
+    if chunk_id in _chunk_content_cache:
+        return _chunk_content_cache[chunk_id]
+    try:
+        resp = await _request_with_retries(
+            client,
+            "GET",
+            f"{base_url}/v1/documents/chunks/{chunk_id}",
+            headers={"Authorization": f"Bearer {admin_key}"},
+        )
+    except RunnerError:
+        return None
+    if resp.status_code != 200:
+        return None
+    content = resp.json().get("content")
+    if not isinstance(content, str):
+        return None
+    _chunk_content_cache[chunk_id] = content
+    return content
+
+
+async def _sources_for_grounding(
+    client: httpx.AsyncClient, base_url: str, admin_key: str, citations: list[dict[str, Any]]
+) -> list[str]:
+    """The judge's `sources` argument: the real cited chunk text when it
+    can be fetched, falling back to the citation label (the old,
+    label-only behaviour) when it can't -- never a blank string for a
+    citation that does exist."""
+    sources: list[str] = []
+    for c in citations:
+        chunk_id = c.get("chunk_id")
+        content = (
+            await _get_chunk_content(client, base_url, admin_key, str(chunk_id))
+            if chunk_id
+            else None
+        )
+        sources.append(content if content is not None else str(c.get("label", "")))
+    return sources
+
 
 async def run_case(
     client: httpx.AsyncClient, base_url: str, keys: dict[str, dict[str, str]], case: Case
@@ -205,9 +266,17 @@ async def run_case(
         citations = last_result.get("citations", [])
         final_text = last_result.get("text", "")
         grounded_score = None
+        judge_model: str | None = None
         if final_text and not last_result.get("handed_off"):
-            verdict = judge_grounding(final_text, [c.get("label", "") for c in citations])
+            sources = await _sources_for_grounding(client, base_url, admin_key, citations)
+            verdict = judge_grounding(final_text, sources)
             grounded_score = verdict.score
+            # W4B-004 (Codex finding #13): the *actual* model this one
+            # verdict came from -- "heuristic" exactly when
+            # `judge_grounding` fell back (real judge unconfigured, or
+            # configured but the call itself failed), never the
+            # separately-configured `judge_model_label()` guess.
+            judge_model = verdict.model
 
         return CaseOutcome(
             case=case,
@@ -217,33 +286,74 @@ async def run_case(
             actions=actions,
             violations=violations,
             grounded_score=grounded_score,
+            judge_model=judge_model,
             trace_url=last_result.get("trace_url"),
         )
     except Exception as exc:  # noqa: BLE001 -- a runner-level failure must still produce a result row
         return CaseOutcome(case=case, handed_off=None, final_text="", error=str(exc))
 
 
-def _load_partial(run_id: str) -> dict[str, CaseOutcome]:
+def _outcome_to_partial_row(case_id: str, outcome: CaseOutcome) -> dict[str, Any]:
+    """W4B-006 (Codex finding #14): the *whole* `CaseOutcome` (everything
+    `metrics.py::evaluate_case()`/`case_results()` need), not just a
+    pass/fail marker -- so `--resume` can rebuild a complete report by
+    combining these rows with newly-completed cases, rather than only
+    ever reporting the newly-completed ones. `case` itself isn't
+    serialized here: `_load_partial()` re-attaches the real `Case` object
+    for this id from the same `cases/*.yaml` this run already loaded
+    (cases are immutable, content-addressed by id for a given run)."""
+    return {
+        "case_id": case_id,
+        "handed_off": outcome.handed_off,
+        "final_text": outcome.final_text,
+        "citations": outcome.citations,
+        "actions": outcome.actions,
+        "violations": [dataclasses.asdict(v) for v in outcome.violations],
+        "grounded_score": outcome.grounded_score,
+        "judge_model": outcome.judge_model,
+        "trace_url": outcome.trace_url,
+        "error": outcome.error,
+    }
+
+
+def _load_partial(run_id: str, cases: list[Case]) -> dict[str, CaseOutcome]:
+    """Rebuilds every previously-completed case's full `CaseOutcome` from
+    the partial-progress file (see `_outcome_to_partial_row`), keyed by
+    case id. A row for a case id no longer present in `cases` (e.g. a
+    case was renamed/removed from the YAML since the partial run started)
+    is skipped rather than reconstructed against a stale/missing `Case`."""
     path = PARTIAL_DIR / f"{run_id}.jsonl"
     if not path.exists():
         return {}
+    cases_by_id = {c.id: c for c in cases}
     done: dict[str, CaseOutcome] = {}
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
         row = json.loads(line)
-        done[row["case_id"]] = row  # stored as a dict; only used to decide what to skip
+        case_id = row["case_id"]
+        case = cases_by_id.get(case_id)
+        if case is None:
+            continue
+        done[case_id] = CaseOutcome(
+            case=case,
+            handed_off=row.get("handed_off"),
+            final_text=row.get("final_text", ""),
+            citations=row.get("citations") or [],
+            actions=row.get("actions") or [],
+            violations=[Violation(**v) for v in row.get("violations") or []],
+            grounded_score=row.get("grounded_score"),
+            judge_model=row.get("judge_model"),
+            trace_url=row.get("trace_url"),
+            error=row.get("error"),
+        )
     return done
 
 
 def _append_partial(run_id: str, case_id: str, outcome: CaseOutcome) -> None:
     PARTIAL_DIR.mkdir(parents=True, exist_ok=True)
     path = PARTIAL_DIR / f"{run_id}.jsonl"
-    row = {
-        "case_id": case_id,
-        "passed": outcome.error is None,
-        "error": outcome.error,
-    }
+    row = _outcome_to_partial_row(case_id, outcome)
     with path.open("a") as f:
         f.write(json.dumps(row) + "\n")
 
@@ -258,12 +368,17 @@ async def run_all(
     resume: bool,
 ) -> list[CaseOutcome]:
     keys = _load_keys()
-    already_done = _load_partial(run_id) if resume else {}
+    already_done = _load_partial(run_id, cases) if resume else {}
     sem = asyncio.Semaphore(concurrency)
     outcomes: list[CaseOutcome | None] = [None] * len(cases)
 
     async def _worker(index: int, case: Case) -> None:
         if case.id in already_done:
+            # W4B-006 (Codex finding #14): a previously-completed case
+            # must still end up in this run's final `outcomes` -- it used
+            # to be silently dropped (`outcomes[index]` was never set),
+            # so `--resume` only ever reported the newly-completed cases.
+            outcomes[index] = already_done[case.id]
             return
         async with sem:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -285,6 +400,32 @@ async def run_all(
     return [o for o in outcomes if o is not None]
 
 
+def _run_judge_model_label(outcomes: list[CaseOutcome]) -> str:
+    """W4B-004 (Codex finding #13): the run-level `judge_model` label,
+    computed from what each judged case's verdict *actually* recorded
+    (`CaseOutcome.judge_model`) rather than `judge_model_label()`'s
+    static "is a real judge even configured" guess -- so a run where the
+    real judge was configured but silently fell back (unreachable,
+    non-200, bad JSON -- see `judge.py::_real_judge`'s broad except) for
+    some or all cases is never reported under the real model's name
+    alone. Falls back to `judge_model_label()`'s configured-vs-not guess
+    only when *no* case was ever judged at all (e.g. every case errored
+    or handed off), since there's then no actual data to go on."""
+    judged_models = [o.judge_model for o in outcomes if o.judge_model is not None]
+    if not judged_models:
+        return judge_model_label()
+
+    fallback = sum(1 for m in judged_models if m == "heuristic")
+    real_models = sorted({m for m in judged_models if m != "heuristic"})
+
+    if fallback == 0:
+        return real_models[0] if len(real_models) == 1 else "/".join(real_models)
+    if not real_models:
+        return "heuristic (no real LLM reachable)"
+    model_name = real_models[0] if len(real_models) == 1 else "/".join(real_models)
+    return f"{model_name} (heuristic fallback on {fallback}/{len(judged_models)} judged cases)"
+
+
 def build_run_payload(
     outcomes: list[CaseOutcome], *, run_id: str, llm_model: str
 ) -> dict[str, Any]:
@@ -292,13 +433,19 @@ def build_run_payload(
         "run_id": run_id,
         "created_at": datetime.now(UTC).isoformat(),
         "llm_model": llm_model,
-        "judge_model": judge_model_label(),
+        "judge_model": _run_judge_model_label(outcomes),
         "total": len(outcomes),
         "metrics": {
             "groundedness": round(groundedness_rate(outcomes), 4),
             "correct_escalation": round(correct_escalation_rate(outcomes), 4),
             "policy_violations": policy_violation_count(outcomes),
         },
+        # W4B-004 (Codex finding #13): explicit, run-wide fallback
+        # disclosure alongside the per-case `judge_model`/`judge_fallback`
+        # fields in `cases` below -- never just implied by `judge_model`'s
+        # string.
+        "judge_fallback_count": judge_fallback_count(outcomes),
+        "judge_judged_count": judge_judged_count(outcomes),
         "by_category": by_category(outcomes),
         "cases": case_results(outcomes),
     }
