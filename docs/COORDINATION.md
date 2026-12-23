@@ -1710,3 +1710,37 @@ healthy again on the reverted `main`. Posted the full failure + root
 cause + fix instructions on PR #11 (now closed by the revert; track
 needs to push a fix to a fresh branch off current `main` for a new PR).
 This is fix round 1 of 2 for Track D.
+
+## Wave 4 final end-to-end verification (Tracks A/B/C, on `main` before Track D re-merge)
+
+Scripted a full per-tenant journey against the real app (ASGI transport,
+`FakeLLM(realistic=True)`, no mocked business logic) in a scratch test
+file (not committed -- deleted after this run), QuickLend tenant, real
+Postgres/Redis:
+
+1. **Widget chat -> plain-text cited answer**: `FakeLLM` scripted a
+   `{"answer": "...[1].", "confidence": 0.93}` PLAN turn -> `result["text"]`
+   is the plain-text answer (not JSON), contains the `[1]` citation
+   marker, `handed_off` is `false`.
+2. **Allowed tool call**: admin-scope caller (already-verified identity
+   per Track A's W4A-001 model) asks about a specific loan -> `get_loan`
+   tool call executes (`verdict: allow`, `executed: true`), real mock
+   tenant API response returned.
+3. **Over-limit (confidence-below-threshold) escalation**: PLAN
+   confidence scripted at 0.30, below QuickLend's own
+   `escalation.confidence_below: 0.65` -> turn escalates.
+4. **Inbox claim, reply, resolve**: `GET /v1/handoffs?status=open` finds
+   the handoff for that conversation; claimed, replied to, resolved
+   (`status: resolved`) via the real handoff API.
+5. **Webhook delivered**: the `conversation.escalated` event created a
+   `pending` delivery (W4A-003's enqueue-after-commit -- no live worker
+   in this sandbox, so it stays `pending` until driven); drove it
+   directly via `_deliver_once` (same pattern `test_webhook_delivery.py`
+   already uses) -- delivered, `status_code: 200`, against a real mock
+   tenant endpoint with signature verification.
+
+All 5 steps passed on the first genuinely-complete run (after fixing one
+test-script bug of my own -- the deliveries endpoint returns a bare list,
+not `{"items": [...]}`). This confirms Tracks A, B and C's merged work
+functions correctly together end-to-end, independent of Track D (whose
+deploy/infra scope this journey never touches).
