@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=../infra/docker/entrypoint-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../infra/docker/entrypoint-common.sh"
+# Codex finding #24 (PR #6): fixes up an existing root-owned
+# /data/documents volume (if any) and re-execs this script as the
+# non-root app user before anything else runs. A no-op, and returns
+# immediately, once already non-root.
+fix_documents_ownership_and_drop_privileges "$@"
+
 # Phase 7: in docker-compose.prod.yml, migrations run exactly once in a
 # separate one-shot `migrate` service (`alembic upgrade head`) before
 # `api`/`worker` start -- running them again from every api/worker
