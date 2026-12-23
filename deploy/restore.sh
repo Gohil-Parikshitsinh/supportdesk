@@ -165,6 +165,13 @@ BEGIN
     LOOP
         IF r.prokind = 'p' THEN
             EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', r.nspname, r.proname, r.args, '${OWNER_ROLE}');
+        ELSIF r.prokind = 'a' THEN
+            -- Codex finding (PR #11, round 4): an aggregate (CREATE
+            -- AGGREGATE) is still a pg_proc row, but PostgreSQL
+            -- documents a dedicated ALTER AGGREGATE for it -- dispatch
+            -- here rather than assuming ALTER FUNCTION covers every
+            -- prokind, even though this project has none today.
+            EXECUTE format('ALTER AGGREGATE %I.%I(%s) OWNER TO %I', r.nspname, r.proname, r.args, '${OWNER_ROLE}');
         ELSE
             EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', r.nspname, r.proname, r.args, '${OWNER_ROLE}');
         END IF;
