@@ -126,7 +126,11 @@ export function OverviewPage() {
                     }}
                   />
                   <Line type="monotone" dataKey="resolved_by_bot" name="Resolved by bot" stroke="var(--success)" strokeWidth={2} dot={false} />
-                  <Line type="monotone" dataKey="escalations" name="Escalations" stroke="var(--status-processing)" strokeWidth={2} dot={false} />
+                  {/* Wave 3 (W3B-008): the escalated series uses the
+                      secondary token per the green theme's token spec
+                      ("escalated chart series" is explicitly called out
+                      alongside agent messages and Send reply). */}
+                  <Line type="monotone" dataKey="escalations" name="Escalations" stroke="var(--secondary)" strokeWidth={2} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </CardContent>

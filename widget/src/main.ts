@@ -284,6 +284,12 @@ class SupportDeskWidget {
   private togglePanel(force?: boolean) {
     this.panelOpen = force ?? !this.panelOpen
     if (this.panelOpen) {
+      // Wave 3 (W3B-005): hide the launcher bubble while the panel is
+      // open (flagged as a non-blocking nit in the wave-2 UI review --
+      // both were visible at once, redundant and crowding the corner of
+      // the host page) -- `hidden` immediately, no transition, since the
+      // panel itself is what visibly opens in this corner.
+      this.bubbleEl.hidden = true
       this.panelEl.hidden = false
       // Force layout so the opacity/transform transition runs from the
       // "closed" state instead of jumping straight to "open".
@@ -297,6 +303,11 @@ class SupportDeskWidget {
         if (done) return
         done = true
         this.panelEl.hidden = true
+        this.bubbleEl.hidden = false
+        // Moving focus back to the bubble only makes sense once it's
+        // actually visible again -- doing this earlier (while
+        // `hidden`) would silently drop focus instead of moving it.
+        this.bubbleEl.focus()
         this.panelEl.removeEventListener('transitionend', onDone)
       }
       const onDone = (e: TransitionEvent) => {
@@ -304,9 +315,9 @@ class SupportDeskWidget {
       }
       this.panelEl.addEventListener('transitionend', onDone)
       // Fallback for `prefers-reduced-motion` (no transition fires at
-      // all) or any browser quirk -- never leaves the panel stuck open.
+      // all) or any browser quirk -- never leaves the panel stuck open
+      // (and never leaves the bubble stuck hidden alongside it).
       setTimeout(hide, 200)
-      this.bubbleEl.focus()
     }
   }
 }

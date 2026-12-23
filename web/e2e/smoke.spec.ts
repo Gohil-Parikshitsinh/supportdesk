@@ -88,8 +88,12 @@ test.describe('SupportDesk smoke flow', () => {
     await expect(page.getByRole('button', { name: /^resolve$/i })).toBeVisible()
 
     await page.getByLabel('Reply to the customer').fill('Thanks for your patience, this is sorted now.')
-    await page.getByRole('button', { name: /^send$/i }).click()
-    await expect(page.getByText('Thanks for your patience, this is sorted now.')).toBeVisible()
+    await page.getByRole('button', { name: /^send reply$/i }).click()
+    // Scope to the Conversation tabpanel: the same text can also appear
+    // as the queue row's own "last message" preview once sent.
+    await expect(
+      page.getByRole('tabpanel', { name: 'Conversation' }).getByText('Thanks for your patience, this is sorted now.'),
+    ).toBeVisible()
 
     await page.getByRole('button', { name: /^resolve$/i }).click()
     // Resolving moves it out of "Waiting" into "Resolved".
@@ -113,8 +117,8 @@ test.describe('SupportDesk smoke flow', () => {
   test('chat playground streams a reply with a citation', async ({ page }) => {
     await signIn(page)
     await page.goto('/playground')
-    await page.getByLabel('Message').fill('Hello there')
-    await page.getByLabel('Message').press('Enter')
+    await page.getByRole('textbox', { name: 'Message' }).fill('Hello there')
+    await page.getByRole('textbox', { name: 'Message' }).press('Enter')
     await expect(page.getByText(/demo reply in the Chat playground/i)).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText('[1]')).toBeVisible()
   })
@@ -127,8 +131,8 @@ test.describe('SupportDesk smoke flow', () => {
       await page.setViewportSize({ width, height })
       await signIn(page)
       await page.goto('/playground')
-      await page.getByLabel('Message').fill('Hello there')
-      await page.getByLabel('Message').press('Enter')
+      await page.getByRole('textbox', { name: 'Message' }).fill('Hello there')
+      await page.getByRole('textbox', { name: 'Message' }).press('Enter')
       await expect(page.getByText(/demo reply in the Chat playground/i)).toBeVisible({ timeout: 10_000 })
       const timeline = page.getByTestId('step-timeline').last()
       await expect(timeline).toBeVisible()

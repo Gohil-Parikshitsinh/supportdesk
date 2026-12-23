@@ -283,3 +283,116 @@ widget still 4.8 KB gzipped -- no regressions elsewhere.
   gzipped, unchanged from before this phase and already lazy-loaded
   behind its own route chunk — flagged by Vite's build output but out of
   this phase's scope (pre-existing, not a regression).
+
+---
+
+## 11. Wave 3: green visual redesign (internal app only)
+
+`docs/design/` does not exist in this repository (confirmed by the
+orchestrating session before launching this track, including checking
+the session's uploads directory). Built from the token spec in the
+wave-3 master prompt instead, recorded here per that prompt's own
+documented contingency.
+
+**Scope**: every internal screen (everything except the public landing
+page, which is explicitly out of scope and proven unchanged by a
+byte-for-byte screenshot diff in the PR). The theme is applied via a
+`.theme-green` CSS class scope, not `:root` — see `docs/DECISIONS.md`
+W3B-002.
+
+### 11.1 Tokens
+
+Light mode (`.theme-green`):
+
+| Token | Value | Used for |
+|---|---|---|
+| `--background` (page) | `#F4F6F5` | app background |
+| `--card` | `#FFFFFF` | cards, popovers |
+| `--foreground` (ink) | `#1D2421` | primary text |
+| `--muted-foreground` | `#5C6661` | secondary/muted text |
+| `--border` / `--border-strong` | `#E6EAE8` / `#DCE3E0` | hairlines / stronger dividers |
+| `--primary` / hover | `#1F7A5C` / `#165C45` | actions, selected states, progress, success |
+| `--primary-tint` / `--row-selected` | `#E7F4EE` / `#F1F8F4` | tints, selected queue row (+3px left border) |
+| `--secondary` | `#5B5FC7`, tint `#ECEDF8` | agent (bot) messages, Send reply, escalated chart series |
+| `--warning` | `#9A4A00` on `#FFF4E5`, card `#FFF8EC` / border `#F6D9A8` | handoff reasons, "why it was handed off" |
+| `--destructive` / `--danger-badge` | `#C2363A` on `#FDECEC` / `#E5484D` | errors, failed status |
+| rail (fixed, not themed) | bg `#0F3D33`, active `rgba(255,255,255,.14)`, icon `rgba(255,255,255,.72)`, logo `#2FA37A` | the icon rail |
+
+Dark mode (`.dark .theme-green`) reuses the same hues at adjusted
+lightness (e.g. primary `#34C38F` on a `#0E1613` page / `#13211C` card),
+with button/badge text switched to dark ink where that reads better
+against a brighter accent (e.g. primary-foreground is ink, not white, in
+dark mode). Every text/background pair actually used as text was
+contrast-checked (WCAG AA, 4.5:1) before being committed, both modes —
+see the worked ratios in `docs/DECISIONS.md` W3B-002 and the real axe
+runs in `e2e/accessibility.spec.ts` (zero serious/critical violations on
+every route, both themes implicitly covered since axe ran against
+whichever theme `localStorage` resolved to in CI's default light run —
+manually spot-verified dark mode separately via the screenshot script).
+
+Fonts: Manrope (400/500/600/700, self-hosted via `@fontsource`) for UI
+text; JetBrains Mono (unchanged from Phase 3) for code/YAML/validator
+rules. See `docs/DECISIONS.md` W3B-001 for why self-hosted instead of a
+live Google Fonts `<link>`.
+
+### 11.2 Layout
+
+- **App shell**: a 72px icon rail (`Sidebar.tsx`) with `aria-label` +
+  `Tooltip` per item, an unread badge on the inbox item, collapsing to a
+  horizontal scrollable bar under 640px. Topbar unchanged in structure
+  (title/search/tenant switcher) plus a new initials avatar for the
+  signed-in tenant.
+- **Handoff inbox** (`HandoffsPage.tsx`): rebuilt as three columns —
+  Queue (search, status count, Reason/Assignee filters, avatar-initial
+  rows with reason chip/confidence/assignee), Conversation (Conversation/
+  Agent steps/Actions tabs, a warning-toned "why it was handed off"
+  card, a composer with a "hand back to agent" checkbox and "Send
+  reply"), Customer panel (masked customer ref, collapsible Order/
+  Actions/Notes/Past conversations, a full-width Claim button that
+  becomes Resolve once claimed). Every pre-existing capability (live
+  `WS /v1/handoffs/ws` updates, J/K/C/E shortcuts, claim→reply→resolve)
+  is unchanged functionally — see `docs/DECISIONS.md` W3B-008/W3B-009
+  for the two places the token spec's literal wording moved a control.
+- **Eval results**: a scope toggle ("Your tenant's results" /
+  "Platform") — see `docs/DECISIONS.md` W3B-006.
+- **Tables** (Tools/Webhooks/Knowledge base/API keys/Eval cases): a
+  visible horizontal-scroll affordance at narrow widths (always-on thin
+  scrollbar + edge fade) — see `docs/DECISIONS.md` W3B-003.
+- **Widget**: green palette applied; the launcher bubble now hides while
+  the panel is open — see `docs/DECISIONS.md` W3B-005.
+
+### 11.3 New/changed components
+
+- `components/common/Collapsible.tsx` (UI-111) — a plain `<details>`/
+  `<summary>` disclosure used by the customer panel's four sections.
+  Deliberately not a new Radix primitive (no other accordion need in the
+  app).
+- `components/handoffs/CustomerPanel.tsx` (UI-110) — masked customer
+  identity (`lib/format.ts`'s new `maskCustomerRef`), inferred Order
+  section, Actions, local Notes, Past conversations, Claim/Resolve.
+- `components/app-shell/Sidebar.tsx` — rewritten as the icon rail (was a
+  240px text column).
+- `components/ui/table.tsx` — scroll-position-tracking wrapper for the
+  scroll affordance (W3B-003), used by every table in the app.
+
+### 11.4 Re-audit after the redesign
+
+Re-screenshotted every internal screen at 375px/1440px, light/dark, into
+`docs/screenshots/wave3/{before,after}/` (before = the actual pre-wave-3
+build, captured via `git stash` back to this branch's starting commit so
+it's a genuine baseline, not an in-progress snapshot). `landing-*.png`
+(both breakpoints, both themes) are byte-for-byte identical between
+`before/` and `after/` — the required proof the landing page is
+unchanged. Full gate run on the final state: Vitest 42/42, Playwright +
+axe 29/29 (zero serious/critical violations, every route, both the
+claim/reply/resolve flow and the agent-step-timeline checks still pass
+unmodified except one button-label update), `tsc`/lint clean, widget 5.0
+KB gzipped (budget 60 KB).
+
+A real, caught-before-shipping bug from this round, recorded in full in
+`docs/DECISIONS.md` W3B-002: the dark-mode theme override was first
+written as a compound selector (`.dark.theme-green`) that can never
+match since the two classes live on different DOM elements, so dark mode
+silently rendered with light-mode green values until the "after"
+screenshots were reviewed by eye and the bug was found and fixed (now
+`.dark .theme-green`, a descendant combinator).

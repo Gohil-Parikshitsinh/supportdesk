@@ -81,7 +81,7 @@ export function PlaygroundPage() {
             aria-label="Message"
             disabled={status !== 'open'}
           />
-          <Button type="submit" disabled={status !== 'open' || !draft.trim()}>
+          <Button type="submit" disabled={status !== 'open' || !draft.trim()} aria-label="Send message">
             <SendIcon />
           </Button>
         </form>

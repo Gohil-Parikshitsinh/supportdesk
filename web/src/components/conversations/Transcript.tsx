@@ -21,7 +21,15 @@ export function Transcript({ messages }: { messages: ConversationMessage[] }) {
           key={message.id}
           className={cn(
             'flex flex-col gap-2 rounded-lg border p-3',
-            message.role === 'user' ? 'bg-background' : 'bg-accent/30',
+            // Wave 3 (W3B-008): bot/assistant messages get the
+            // secondary-tint bubble per the green theme's token spec
+            // ("Secondary ... agent messages"); the human support
+            // agent's own replies get the primary tint instead, so the
+            // two are visually distinct in a transcript that has both.
+            message.role === 'user' && 'bg-background',
+            message.role === 'assistant' && 'bg-secondary-tint',
+            message.role === 'human_agent' && 'bg-primary-tint',
+            message.role === 'system' && 'bg-muted',
           )}
         >
           <div className="flex items-center justify-between text-xs">

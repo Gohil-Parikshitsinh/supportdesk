@@ -56,3 +56,18 @@ export function formatINR(amount: number): string {
 export function pluralize(count: number, singular: string, plural: string = `${singular}s`): string {
   return `${count.toLocaleString()} ${count === 1 ? singular : plural}`
 }
+
+/** Masks a customer identifier for display in the handoff customer
+ * panel (UI-110) -- keeps enough of the string to recognise/search for
+ * it (first 2 and last 2 characters) without showing it in full, e.g.
+ * `"priya@example.com"` -> `"pr****om"`, `"+91 98765 43210"` ->
+ * `"+9*********10"`. Short strings (<=4 chars) mask everything but the
+ * first character so nothing meaningful leaks. */
+export function maskCustomerRef(ref: string | null): string {
+  if (!ref) return 'Unknown customer'
+  const trimmed = ref.trim()
+  if (trimmed.length <= 4) return `${trimmed[0] ?? ''}${'*'.repeat(Math.max(trimmed.length - 1, 0))}`
+  const head = trimmed.slice(0, 2)
+  const tail = trimmed.slice(-2)
+  return `${head}${'*'.repeat(Math.min(trimmed.length - 4, 8))}${tail}`
+}
