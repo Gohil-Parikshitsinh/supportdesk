@@ -45,6 +45,10 @@ COPY api/pyproject.toml api/pyproject.toml
 COPY worker/pyproject.toml worker/pyproject.toml
 COPY api/ api/
 COPY worker/ worker/
+# W4D-002: shared by both stages' entrypoints (the documents-ownership
+# fixup, see entrypoint-common.sh) -- copied once here, in `base`,
+# rather than duplicated into each of the `api`/`worker` stages below.
+COPY infra/ infra/
 
 # --- api image ---------------------------------------------------------
 # --package supportdesk-api installs only that workspace member's own
@@ -55,21 +59,31 @@ FROM base AS api
 RUN uv sync --frozen --package supportdesk-api --no-dev --no-cache
 ENV HTTPS_PROXY=
 
-COPY infra/ infra/
 RUN chown -R appuser:appuser /app/api /app/infra /app/.venv
 # documents_data is mounted here as a named volume (docker-compose.yml /
 # docker-compose.prod.yml). Pre-creating it owned by appuser so Docker
 # seeds the empty named volume with this directory's ownership on first
-# mount -- otherwise Docker creates the mount point as root:root and the
-# non-root USER below can't write into it (see docs/DECISIONS.md).
+# mount -- a *brand-new* volume this way never needs the entrypoint's
+# own ownership fixup below. A volume from before this image
+# pre-created the directory (or from any other image generation that
+# ran as root) can still be root:root-owned, though -- see
+# docs/DECISIONS.md W4D-002 and entrypoint-common.sh for how
+# docker-entrypoint.sh handles that case idempotently, on every start.
 RUN mkdir -p /data/documents && chown appuser:appuser /data/documents
 WORKDIR /app/api
 EXPOSE 8000
-USER 10001
+# No `USER 10001` here (W4D-002): the container starts as root so
+# docker-entrypoint.sh can fix up an existing root-owned
+# /data/documents volume if needed, then drops to uid/gid 10001 itself
+# before the real `uvicorn`/`alembic` process ever runs -- see
+# entrypoint-common.sh. docs/DECISIONS.md P7-003 ("every production
+# image runs as non-root") still holds for that actual running
+# process; only this brief, root-only fixup step (a no-op when there's
+# nothing to fix) runs as root.
 ENTRYPOINT ["/app/api/docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    CMD ["setpriv", "--reuid=10001", "--regid=10001", "--init-groups", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
 
 ARG GIT_SHA=unknown
 ARG VERSION=dev
@@ -105,16 +119,20 @@ FROM base AS worker
 RUN uv sync --frozen --package supportdesk-worker --no-dev --no-cache
 ENV HTTPS_PROXY=
 
-RUN chown -R appuser:appuser /app/worker /app/.venv
+RUN chown -R appuser:appuser /app/worker /app/infra /app/.venv
 # Same /data/documents pre-creation as the api stage above -- the worker
 # mounts the same named volume and needs to read/write under it too
-# (chunking/embedding ingestion).
+# (chunking/embedding ingestion). Same W4D-002 caveat for an existing
+# root-owned volume applies here too.
 RUN mkdir -p /data/documents && chown appuser:appuser /data/documents
 WORKDIR /app/worker
-USER 10001
+# No `USER 10001` here either -- see the `api` stage's own comment
+# above (W4D-002). worker/docker-entrypoint.sh does the same
+# ownership-fixup-then-drop-privileges dance before `celery` starts.
+ENTRYPOINT ["/app/worker/docker-entrypoint.sh"]
 CMD ["celery", "-A", "worker.celery_app", "worker", "--loglevel=info"]
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD ["sh", "-c", "celery -A worker.celery_app inspect ping -d celery@$HOSTNAME --timeout 5 | grep -q OK"]
+    CMD ["setpriv", "--reuid=10001", "--regid=10001", "--init-groups", "sh", "-c", "celery -A worker.celery_app inspect ping -d celery@$HOSTNAME --timeout 5 | grep -q OK"]
 
 ARG GIT_SHA=unknown
 ARG VERSION=dev
