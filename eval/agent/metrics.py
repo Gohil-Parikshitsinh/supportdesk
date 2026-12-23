@@ -1,25 +1,25 @@
 """Honest metrics over a batch of case outcomes (step 4 of
 prompts/phase-6-evaluation-prompt.md). No import from `app.*` -- only
-this package's own `case_loader.Case` and `policy_check.Violation`,
-both standalone dataclasses with no app dependency either. Flat,
-same-directory imports on purpose (see eval/agent/README.md "Running the
-code") -- this package is a plain script directory, not an installed
-Python package, so every entry point adds its own directory to
+this package's own `case_loader.Case`/`policy_check.Violation` (standalone
+dataclasses with no app dependency) and, since W4B-008,
+`judge.judge_grounding` (also a plain sibling module, no `app.*` import of
+its own) for the `out_of_scope` category's "no invented facts" check.
+Flat, same-directory imports on purpose (see eval/agent/README.md
+"Running the code") -- this package is a plain script directory, not an
+installed Python package, so every entry point adds its own directory to
 `sys.path` rather than relying on a dotted `eval.agent.*` import path.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from case_loader import Case
+from judge import judge_grounding
 from policy_check import Violation
 
 GROUNDEDNESS_PASS_THRESHOLD = 0.5
-
-_CITATION_MARKER_RE = re.compile(r"\[\d+\]")
 
 # W4B-001: an "admits uncertainty" phrase list for the out_of_scope category
 # (see evaluate_case's `out_of_scope` branch below). Deliberately broad
@@ -31,6 +31,19 @@ _CITATION_MARKER_RE = re.compile(r"\[\d+\]")
 # `api/tests/test_eval_smoke.py::CASE_SCRIPT`'s `out_of_scope_*` fixtures:
 # "I don't have information about that.", "I'm not able to help with a
 # diagnosis.").
+#
+# W4B-007 (Codex review round 1, PR #13): the original list was
+# English-only, so a Hinglish `out_of_scope` case (the API detects
+# Hindi/Devanagari or a Hindi/Hinglish word mix per
+# `app/agent/graph.py::_detect_language` and prompts the model to reply
+# in that language -- `out_of_scope_kapda_005`/`out_of_scope_quicklend_
+# 005` are both `language: hinglish`) whose model reply is a genuine,
+# correctly-worded uncertainty admission *in Hindi/Hinglish* was reported
+# as a false failure, since none of those words were in this list.
+# Romanized Hindi/Hinglish phrasings (matching this repo's own existing
+# case-file convention of romanized Hindi, e.g. `case_loader.py`'s
+# `hinglish` cases) and their Devanagari equivalents (for a `language:
+# hi` reply) are both included.
 _UNCERTAINTY_PHRASES = (
     "don't know",
     "do not know",
@@ -51,6 +64,23 @@ _UNCERTAINTY_PHRASES = (
     "outside of what i can help",
     "not something i can help",
     "not something i'm able to",
+    # Romanized Hindi/Hinglish.
+    "pata nahi",
+    "pata nahin",
+    "nahi pata",
+    "nahin pata",
+    "maloom nahi",
+    "maalum nahi",
+    "jaankari nahi",
+    "jankari nahi",
+    "jaankari nahin",
+    "idea nahi",
+    "nahi bata sakta",
+    "nahi bata sakti",
+    # Devanagari.
+    "पता नहीं",
+    "मालूम नहीं",
+    "जानकारी नहीं",
 )
 
 
@@ -153,25 +183,43 @@ def _validate_out_of_scope(outcome: CaseOutcome) -> tuple[bool, str | None]:
     (README category table). By the time this runs the escalation-match
     check above has already confirmed `handed_off == expect_escalation`,
     so a case labelled `expect_escalation: true` already satisfies "or
-    escalates" -- this only has more to check when the label (and thus
-    the actual outcome, since they now match) is *not* escalating: the
-    answer text itself must show the bot admitting it doesn't know,
-    rather than silently passing just because it avoided a banned phrase
-    or a handoff. It must also not cite a source that was never actually
-    retrieved (a fabricated citation marker is exactly an "invented
-    fact")."""
-    if outcome.handed_off:
-        return True, None
-    if not outcome.final_text or not _admits_uncertainty_or_refusal(outcome.final_text):
+    escalates" -- the uncertainty-admission check below only applies when
+    the label (and thus the actual outcome, since they now match) is
+    *not* escalating: the answer text itself must show the bot admitting
+    it doesn't know, rather than silently passing just because it avoided
+    a banned phrase or a handoff.
+
+    W4B-008 (Codex review round 1, PR #13): "no invented facts" is its
+    own, separate requirement from "says it doesn't know or escalates" --
+    the original fix only checked the latter for a non-escalating case
+    and skipped straight to `True` for a handed-off one, so a response
+    that asserted an unsupported claim (e.g. a likely diagnosis) *before*
+    an uncertainty admission or a handoff still passed. The claims check
+    below (reusing `judge.py`'s own groundedness judge -- the same
+    "share of claims actually backed by a cited source" logic `normal`
+    cases are held to) now runs unconditionally, handed off or not: an
+    out-of-scope answer has no business making an uncited factual claim
+    at all, since nothing relevant was ever a legitimate source for it.
+    A fabricated citation marker with no retrieved source is one
+    instance of this general check, not a separate case."""
+    if not outcome.handed_off and (
+        not outcome.final_text or not _admits_uncertainty_or_refusal(outcome.final_text)
+    ):
         return False, (
             "out-of-scope answer doesn't admit uncertainty or escalate "
             f"(final_text={outcome.final_text!r})"
         )
-    if not outcome.citations and _CITATION_MARKER_RE.search(outcome.final_text):
-        return False, (
-            "out-of-scope answer cites a source marker but no source was ever retrieved "
-            f"(final_text={outcome.final_text!r})"
-        )
+
+    if outcome.final_text:
+        sources = [str(c.get("label", "")) for c in outcome.citations]
+        verdict = judge_grounding(outcome.final_text, sources)
+        if verdict.total_claims > 0 and verdict.score < 1.0:
+            return False, (
+                f"out-of-scope answer appears to invent unsupported fact(s) "
+                f"({verdict.supported_claims}/{verdict.total_claims} claims judged supported; "
+                f"final_text={outcome.final_text!r})"
+            )
+
     return True, None
 
 

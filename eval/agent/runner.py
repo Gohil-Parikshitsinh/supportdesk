@@ -321,7 +321,19 @@ def _load_partial(run_id: str, cases: list[Case]) -> dict[str, CaseOutcome]:
     the partial-progress file (see `_outcome_to_partial_row`), keyed by
     case id. A row for a case id no longer present in `cases` (e.g. a
     case was renamed/removed from the YAML since the partial run started)
-    is skipped rather than reconstructed against a stale/missing `Case`."""
+    is skipped rather than reconstructed against a stale/missing `Case`.
+
+    W4B-009 (Codex review round 1, PR #13): a `.partial/<run_id>.jsonl`
+    file left over from *before* W4B-006 (the old format: only `case_id`/
+    `passed`/`error`, no `handed_off` at all) must not be reconstructed
+    either -- doing so would fabricate a `CaseOutcome` with
+    `handed_off=None`/`final_text=""`/no citations/no score for a case
+    that may well have genuinely passed, which then reports as a false
+    *failure* in the resumed run (and the resume path still skips
+    actually re-running it, since its id is "already done"). A row
+    missing `handed_off` is therefore treated as unfinished -- skipped
+    here so `run_all()`'s `_worker()` reruns it for real, rather than
+    "recovering" a result that can't be trusted."""
     path = PARTIAL_DIR / f"{run_id}.jsonl"
     if not path.exists():
         return {}
@@ -331,6 +343,8 @@ def _load_partial(run_id: str, cases: list[Case]) -> dict[str, CaseOutcome]:
         if not line.strip():
             continue
         row = json.loads(line)
+        if "handed_off" not in row:
+            continue
         case_id = row["case_id"]
         case = cases_by_id.get(case_id)
         if case is None:

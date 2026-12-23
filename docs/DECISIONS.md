@@ -2480,3 +2480,60 @@ final outcomes).
 is exact (every category/metric recomputed from the real combined
 outcomes), not an approximation that only covers the newly-completed
 subset.
+
+## W4B-007/W4B-008/W4B-009: PR #13 Codex review round 1 (on this track's own PR)
+
+**Context**: Codex's review of this track's own PR #13 (the W4B-001
+through W4B-006 fixes above) left three findings, all valid.
+
+**W4B-007** (`eval/agent/metrics.py`): `_UNCERTAINTY_PHRASES` (W4B-001)
+was English-only, so a genuinely honest Hinglish reply to
+`out_of_scope_kapda_005`/`out_of_scope_quicklend_005` (both `language:
+hinglish` -- the API detects that and prompts the model to reply in
+kind, see `app/agent/graph.py::_detect_language`) reported a false
+failure. **Fixed**: added romanized-Hindi/Hinglish and Devanagari
+"don't know" phrasings to both `metrics.py::_UNCERTAINTY_PHRASES` and
+(for the same underlying reason -- see W4B-008 below) `judge.py::
+_STOCK_PHRASES`.
+
+**W4B-008** (`eval/agent/metrics.py`): the "no invented facts" half of
+`out_of_scope`'s pass criterion was never actually checked -- a
+non-escalating case only had to show *some* uncertainty phrase anywhere
+in the text (regardless of what else it said), and a handed-off case
+skipped straight to `True` with no content check at all. A response
+that asserted an unsupported claim (Codex's own example: "a likely
+diagnosis") before an admission or a handoff still passed either way.
+**Fixed**: `_validate_out_of_scope()` now also runs `judge.
+judge_grounding()` (the same groundedness judge `normal` cases are held
+to) against `final_text` unconditionally -- handed off or not -- and
+fails if it finds a claim with `score < 1.0` (i.e. at least one
+unsupported claim). This subsumed the standalone "fabricated citation
+marker" check from W4B-001 (a `[1]` marker with no real source is just
+one instance of an unsupported claim, not a separate rule), so that
+check and its dedicated regex were removed. Fixing this exposed the same
+English-only-phrase-list gap as W4B-007 inside `judge.py` itself (its
+`_STOCK_PHRASES` doesn't recognize Hinglish "don't know" phrasing as
+non-claim boilerplate either) -- fixed in the same commit, alongside
+widening it to recognize the product's real canned handoff text exactly
+(`"I'm connecting you with a member of our team..."`) in this track's
+own test fixtures, replacing a made-up placeholder string that
+happened not to match any stock phrase.
+
+**W4B-009** (`eval/agent/runner.py`): a `.partial/<run_id>.jsonl` file
+left over from *before* W4B-006 (old format: `{case_id, passed, error}`
+only) would, if `--resume`d against post-W4B-006 code, get reconstructed
+into a `CaseOutcome` with `handed_off=None`/no citations/no score for a
+case that may have genuinely passed under the old runner -- a fabricated
+*failure*, and one the resume path would never actually re-run (its id
+already looks "done"). **Fixed**: `_load_partial()` now skips (treats as
+unfinished) any row missing the `handed_off` key -- the one field every
+row this package itself ever writes always has -- so `run_all()` reruns
+it for real instead of trusting a reconstruction it can't stand behind.
+
+Tests for all three: `eval/agent/tests/test_metrics.py::
+test_out_of_scope_case_recognizes_a_hinglish_uncertainty_admission` /
+`test_out_of_scope_case_rejects_an_invented_claim_even_when_handed_off`
+/ `test_out_of_scope_case_passes_with_an_uncertainty_admission_and_no_claim`,
+`eval/agent/tests/test_runner_resume.py::
+test_resume_reruns_rather_than_fabricates_an_old_format_partial_row` --
+all fail against the pre-round-1 code.

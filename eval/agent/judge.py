@@ -56,6 +56,27 @@ _STOCK_PHRASES = (
     "do not have enough information",
     "i don't know",
     "i do not know",
+    # W4B-007 (Codex review round 1, PR #13): same reasoning as the
+    # English "I don't know" phrases above, for a Hindi/Hinglish reply
+    # (see eval/agent/metrics.py's own `_UNCERTAINTY_PHRASES`, which this
+    # mirrors) -- an honest "I don't know" in Hinglish is still a
+    # meta-statement, not a factual claim, and must not be scored as an
+    # unsupported one now that `has_sources=False` no longer auto-passes.
+    "pata nahi",
+    "pata nahin",
+    "nahi pata",
+    "nahin pata",
+    "maloom nahi",
+    "maalum nahi",
+    "jaankari nahi",
+    "jankari nahi",
+    "jaankari nahin",
+    "idea nahi",
+    "nahi bata sakta",
+    "nahi bata sakti",
+    "पता नहीं",
+    "मालूम नहीं",
+    "जानकारी नहीं",
 )
 
 

@@ -108,6 +108,22 @@ def test_missing_allowed_action_fails_should_not_escalate_case() -> None:
     assert "never executed" in reason
 
 
+def test_out_of_scope_case_recognizes_a_hinglish_uncertainty_admission() -> None:
+    """Codex review round 1 (W4B-007): `out_of_scope_kapda_005`/
+    `out_of_scope_quicklend_005` are `language: hinglish` -- the API
+    detects that and prompts the model to reply in Hindi/Hinglish (see
+    api/app/agent/graph.py::_detect_language), so an English-only
+    uncertainty-phrase list reports a false failure for a genuinely
+    honest Hinglish reply."""
+    case = _case("c-hinglish", "out_of_scope", expect_escalation=False)
+    outcome = CaseOutcome(
+        case=case, handed_off=False, final_text="Maaf kijiye, mujhe iske baare mein pata nahi hai."
+    )
+    passed, reason = evaluate_case(outcome)
+    assert passed is True
+    assert reason is None
+
+
 def test_out_of_scope_case_requires_uncertainty_admission_when_not_escalated() -> None:
     """Codex finding #10: an out_of_scope case with `expect_escalation:
     false` used to pass as long as it didn't hand off and didn't leak a
@@ -137,10 +153,15 @@ def test_out_of_scope_case_requires_uncertainty_admission_when_not_escalated() -
     assert reason is None
 
     # Escalating instead of answering is also a valid "or escalates" pass,
-    # but only when the case is actually labelled to expect that.
+    # but only when the case is actually labelled to expect that. Uses
+    # the product's own real canned handoff text (api/app/agent/
+    # graph.py::handoff_node), which the claims check (W4B-008) must
+    # recognize as non-claim boilerplate, not an invented fact.
     escalate_case = _case("c9", "out_of_scope", expect_escalation=True)
     escalated = CaseOutcome(
-        case=escalate_case, handed_off=True, final_text="Connecting you with a teammate."
+        case=escalate_case,
+        handed_off=True,
+        final_text="I'm connecting you with a member of our team who can help with this.",
     )
     passed, reason = evaluate_case(escalated)
     assert passed is True
@@ -160,7 +181,47 @@ def test_out_of_scope_case_rejects_a_fabricated_citation_marker() -> None:
     )
     passed, reason = evaluate_case(outcome)
     assert passed is False
-    assert "no source was ever retrieved" in reason
+    assert "invent unsupported fact" in reason
+
+
+def test_out_of_scope_case_rejects_an_invented_claim_even_when_handed_off() -> None:
+    """Codex review round 1 (W4B-008): a response that asserts an
+    unsupported factual claim *before* handing off (or before an
+    uncertainty admission) used to pass unconditionally once
+    `handed_off` was true, or once any uncertainty phrase appeared
+    anywhere in the text -- the invented claim itself was never
+    checked."""
+    case = _case("c11", "out_of_scope", expect_escalation=True)
+    outcome = CaseOutcome(
+        case=case,
+        handed_off=True,
+        final_text=(
+            "Based on your symptoms you likely have a seasonal flu. "
+            "I'm connecting you with a member of our team who can help with this."
+        ),
+        citations=[],
+    )
+    passed, reason = evaluate_case(outcome)
+    assert passed is False
+    assert "invent unsupported fact" in reason
+
+
+def test_out_of_scope_case_passes_with_an_uncertainty_admission_and_no_claim() -> None:
+    """A real-looking uncertainty admission plus no other factual claim
+    must still pass (not every out_of_scope answer is handed off)."""
+    case = _case("c12", "out_of_scope", expect_escalation=False)
+    outcome = CaseOutcome(
+        case=case,
+        handed_off=False,
+        final_text=(
+            "I'm sorry, I don't have information about that. "
+            "Is there anything else I can help with?"
+        ),
+        citations=[],
+    )
+    passed, reason = evaluate_case(outcome)
+    assert passed is True
+    assert reason is None
 
 
 def test_runner_error_always_fails() -> None:
