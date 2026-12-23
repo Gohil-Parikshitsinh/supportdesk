@@ -178,15 +178,12 @@ capture_running_password() {
     # DATABASE_OWNER_URL env (fixed at their own container creation
     # time) no longer matches what Postgres will actually authenticate,
     # since the ALTER ROLE above already ran. Reads the password
-    # actually embedded in the *currently running* `api` container's own
+    # actually embedded in the *currently running* ${3} container's own
     # ${2} env var (if any container exists yet -- empty, correctly, on
-    # a first deploy) so a migration failure can restore Postgres to
-    # match what that still-running container expects -- see
-    # deploy_tag()'s own `apply_role_passwords` call on migrate failure,
-    # below.
-    local tag="$1" env_var="$2"
+    # a first deploy).
+    local tag="$1" env_var="$2" service="${3:-api}"
     local cid
-    cid="$(compose "${tag}" ps -q api 2>/dev/null | head -1)"
+    cid="$(compose "${tag}" ps -q "${service}" 2>/dev/null | head -1)"
     if [ -z "${cid}" ]; then
         return 0
     fi
@@ -231,11 +228,42 @@ deploy_tag() {
 }
 
 restore_previous_passwords_if_captured() {
-    local tag="$1" owner_pw="$2" app_pw="$3"
-    if [ -n "${owner_pw}" ] || [ -n "${app_pw}" ]; then
-        log "Restoring the still-running (untouched) containers' previous role password(s), since this deploy's password sync already changed them in Postgres..."
-        apply_role_passwords "${tag}" "${owner_pw}" "${app_pw}"
+    local tag="$1" prev_owner_pw="$2" prev_app_pw="$3"
+    if [ -z "${prev_owner_pw}" ] && [ -z "${prev_app_pw}" ]; then
+        # Nothing was running before this deploy attempt (first
+        # deploy) -- nothing to protect.
+        return 0
     fi
+    # Codex finding on this PR, round 6: a partial rollout can leave
+    # *some* of api/worker recreated with the new password already
+    # baked in, alongside others that were never touched -- confirmed
+    # directly: forcing one service in a multi-service `up -d` to fail
+    # at container start (a real port conflict, after its image pull
+    # already succeeded) left one sibling service already `Up` and
+    # another only `Created`, not started. Blindly restoring the
+    # pre-deploy password would break whichever container *did* get
+    # recreated; keeping the new one would break whichever didn't. Both
+    # api and worker get the *same* ${ENV_FILE} snapshot from the one
+    # `up` invocation above, so if either was actually recreated it now
+    # holds the *same* new password as the other would -- there's no
+    # three-way split, only "both still hold the old one" or "they
+    # disagree". Re-check both containers' *current* (post-failure)
+    # embedded password and only touch Postgres when they still agree
+    # with each other (restoring that single, confirmed-shared value,
+    # whether that happens to be the pre-deploy password or the new
+    # one, whichever both containers actually hold right now) --
+    # otherwise this is a genuine split that no single ALTER ROLE value
+    # can fix, so it's surfaced loudly instead of guessed at.
+    local cur_api_owner cur_worker_owner cur_api_app
+    cur_api_owner="$(capture_running_password "${tag}" DATABASE_OWNER_URL api)"
+    cur_worker_owner="$(capture_running_password "${tag}" DATABASE_OWNER_URL worker)"
+    if [ "${cur_api_owner:-${prev_owner_pw}}" != "${cur_worker_owner:-${prev_owner_pw}}" ]; then
+        log "WARNING: api and worker disagree on their database credentials after this failed deploy (a genuine partial/split rollout) -- NOT guessing which password to apply to Postgres. See docs/RUNBOOK.md 'Rotating POSTGRES_OWNER_PASSWORD/POSTGRES_APP_PASSWORD' and reconcile manually: stop whichever of api/worker is still on the stale credentials, or fix the underlying rollout failure and re-run deploy.sh so both converge on the same (new) password again."
+        return 0
+    fi
+    cur_api_app="$(capture_running_password "${tag}" DATABASE_URL api)"
+    log "Restoring/syncing Postgres to the role password(s) api and worker currently agree on (after this failed deploy)..."
+    apply_role_passwords "${tag}" "${cur_api_owner:-${prev_owner_pw}}" "${cur_api_app:-${prev_app_pw}}"
 }
 
 log "Current tag on record: ${PREVIOUS_TAG:-<none>}"
