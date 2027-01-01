@@ -17,6 +17,7 @@ pnpm-debug.log*
 # Env
 .env
 .env.local
+.env.prod
 
 # OS
 .DS_Store
@@ -24,3 +25,11 @@ pnpm-debug.log*
 # Build
 *.log
 build-proxy-ca.crt
+
+# Phase 7: deploy.sh's local state (which tag is currently live)
+deploy/.last-deployed-tag
+
+# Phase 6: eval runner artifacts that must never be committed (live API
+# keys) or that are just resumability scratch state, not a result.
+eval/agent/.runtime_keys.json
+eval/agent/results/.partial/

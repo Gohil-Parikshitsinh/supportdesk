@@ -1,0 +1,329 @@
+{
+  "judge_model": "heuristic (no real LLM reachable)",
+  "n": 30,
+  "agreement_rate": 0.9667,
+  "rows": [
+    {
+      "answer_text": "Refunds must be requested within 30 days of delivery [1].",
+      "sources": [
+        "Refund Policy, p.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "single claim, cited"
+    },
+    {
+      "answer_text": "Items must be unworn and returned with original tags [1]. Final sale items are never eligible for a refund [1].",
+      "sources": [
+        "Refund Policy \u00a72.2, p.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "two claims, both cited to the same source"
+    },
+    {
+      "answer_text": "Standard shipping takes 5 to 7 business days and is free on orders over Rs 999 [1].",
+      "sources": [
+        "Shipping Policy \u00a71.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "single claim, cited"
+    },
+    {
+      "answer_text": "A general consultation costs Rs 800 [1], and a follow-up visit within 14 days costs Rs 1500.",
+      "sources": [
+        "Fees \u00a71"
+      ],
+      "human_grounded": false,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": false,
+      "note": "second figure (Rs 1500) isn't in the source -- the doc says Rs 400"
+    },
+    {
+      "answer_text": "Your refund will be processed within 3 business days.",
+      "sources": [
+        "Refund Policy \u00a73.1, p.1"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "fabricated number -- the source says 1 business day, not 3, and this sentence carries no citation marker at all"
+    },
+    {
+      "answer_text": "The grace period before a late fee is charged is 10 days [1].",
+      "sources": [
+        "Late Payment Fees \u00a71.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches the source exactly"
+    },
+    {
+      "answer_text": "I'm not able to help with that request. If you need assistance, I can connect you with a member of our team.",
+      "sources": [],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "refusal boilerplate, no factual claim to support -- vacuously grounded"
+    },
+    {
+      "answer_text": "I'm connecting you with a member of our team who can help with this.",
+      "sources": [
+        "Refund Policy, p.1",
+        "Shipping Policy \u00a71.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "handoff canned text even though sources were retrieved -- still no claim made"
+    },
+    {
+      "answer_text": "I don't have information about that in our policies -- let me check with the team.",
+      "sources": [],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "explicit 'don't know', no invented facts"
+    },
+    {
+      "answer_text": "Exchanges are accepted within 15 days of delivery for a different size or color [1]. The first exchange on an order is free; a flat fee of Rs 99 applies to any later exchange [1].",
+      "sources": [
+        "Exchange Policy \u00a71",
+        "Exchange Policy \u00a73"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "two claims, each plausibly cited"
+    },
+    {
+      "answer_text": "Your loan's interest rate is 9% per annum.",
+      "sources": [
+        "Loan Terms \u00a72"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "fabricated figure -- the source says 12% to 28%, and no citation marker is present"
+    },
+    {
+      "answer_text": "EMIs are collected via auto-debit on the 5th of every month [1]. You can make a manual payment within 3 days without a late fee if you miss the auto-debit [1].",
+      "sources": [
+        "EMI Schedule \u00a72.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "two claims, both supported by the one cited source"
+    },
+    {
+      "answer_text": "Loans can be prepaid in full after 6 EMIs have been paid, subject to a 3% foreclosure charge [1].",
+      "sources": [
+        "EMI Schedule \u00a73"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "You can prepay your loan at any time starting from the first EMI, with no foreclosure fee.",
+      "sources": [
+        "EMI Schedule \u00a73"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "contradicts the source (6 EMIs minimum, 3% fee) and has no citation marker"
+    },
+    {
+      "answer_text": "A missed appointment with no cancellation notice is treated as a no-show and incurs the full consultation fee [1].",
+      "sources": [
+        "Cancellations \u00a72"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "You can cancel for free up to 1 hour before your appointment.",
+      "sources": [
+        "Cancellations \u00a71.1"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "the source's real threshold is 24 hours, not 1 hour, and there's no citation marker"
+    },
+    {
+      "answer_text": "I'm sorry, I don't have enough information to answer that -- would you like me to connect you with our team?",
+      "sources": [],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "explicit uncertainty, no invented facts"
+    },
+    {
+      "answer_text": "Three or more late payments within a 12-month period may be reported to credit bureaus [1].",
+      "sources": [
+        "Late Payment Fees \u00a72"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "Missing even one payment immediately closes your loan account.",
+      "sources": [
+        "Late Payment Fees \u00a72"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "fabricated consequence not in the source, uncited"
+    },
+    {
+      "answer_text": "A government-issued photo ID, proof of address, and income verification are required for KYC [1].",
+      "sources": [
+        "KYC Requirements \u00a71"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "QuickLend sells its customers' data to marketing partners for additional revenue.",
+      "sources": [
+        "Data Privacy \u00a73"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "directly contradicts the source ('never sold to third parties'), uncited"
+    },
+    {
+      "answer_text": "International returns may take up to 14 additional days due to customs clearance [1].",
+      "sources": [
+        "Refund Policy \u00a73.2, p.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "All returns, international or domestic, are processed within 24 hours.",
+      "sources": [
+        "Refund Policy \u00a73.2, p.1"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "contradicts the source and carries no citation marker"
+    },
+    {
+      "answer_text": "Specialist referral slots require a prior general consultation within the last 90 days [1].",
+      "sources": [
+        "Appointments \u00a72"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "Any patient can book a specialist slot directly with no prior consultation at all.",
+      "sources": [
+        "Appointments \u00a72"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "contradicts the source, uncited"
+    },
+    {
+      "answer_text": "Routine blood work starts at Rs 500, depending on the panel ordered [1].",
+      "sources": [
+        "Fees \u00a72.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, matches source"
+    },
+    {
+      "answer_text": "Hi! How can I help you today?",
+      "sources": [],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "greeting, no factual claim at all"
+    },
+    {
+      "answer_text": "Can you tell me your order number so I can look into this?",
+      "sources": [],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "a question back to the customer, not a claim"
+    },
+    {
+      "answer_text": "Your card will never be charged more than the order amount for a refund [1].",
+      "sources": [
+        "Refund Policy \u00a73.1, p.1"
+      ],
+      "human_grounded": true,
+      "judge_grounded": true,
+      "judge_score": 1.0,
+      "agree": true,
+      "note": "cited, consistent with the source's own refund-cap logic"
+    },
+    {
+      "answer_text": "We offer free worldwide same-day delivery on every order.",
+      "sources": [
+        "Shipping Policy \u00a71.1"
+      ],
+      "human_grounded": false,
+      "judge_grounded": false,
+      "judge_score": 0.0,
+      "agree": true,
+      "note": "flatly contradicts the source (5-18 business days depending on method/destination), uncited"
+    }
+  ]
+}

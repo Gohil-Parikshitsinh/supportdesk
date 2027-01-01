@@ -20,6 +20,7 @@ TENANT_TABLES = [
     "webhook_deliveries",
     "audit_log",
     "usage_events",
+    "tenant_secrets",
 ]
 
 

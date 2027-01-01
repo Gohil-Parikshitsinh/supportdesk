@@ -46,6 +46,25 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       PLATFORM_ADMIN_TOKEN: ci-platform-admin-token
       ENV: ci
+      # Phase 1: CI has no worker process to service the real Celery-RPC
+      # embedding/reranker round trip (WorkerEmbeddingProvider/WorkerReranker),
+      # and even if it did, this sandbox can't download BAAI/bge-m3 /
+      # BAAI/bge-reranker-v2-m3 anyway (see docs/DECISIONS.md P1-001). The
+      # retrieval endpoint test otherwise times out waiting on a task no
+      # worker ever picks up -- found during integration verification
+      # (see docs/COORDINATION.md), fixed here to match what Phase 1's own
+      # local .env already did.
+      RETRIEVAL_FAKE_PROVIDERS: "true"
+      # Phase 4: every test/CI run uses the scripted FakeLLM -- no test
+      # ever calls a real LLM (see docs/DECISIONS.md and the prompt's own
+      # "Guardrails & Fallbacks").
+      LLM_PROVIDER: "fake"
+      # Phase 7: see api/.env and docs/DECISIONS.md P7-005 -- the
+      # Redis-backed rate limiter would otherwise bucket every test in
+      # the suite under one shared "unknown" IP (httpx's ASGITransport
+      # sets no real client socket) and start failing unrelated tests
+      # with 429s. test_middleware_rate_limit.py re-enables it directly.
+      RATE_LIMIT_ENABLED: "false"
 
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +73,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
 
       - name: Bootstrap roles + pgvector extension
+        # Wave 3 (W3A-002): infra/postgres/init.sql now reads these two
+        # vars via psql's `\getenv` (and refuses to run without them) --
+        # see docs/DECISIONS.md W3A-002. Matches the literal passwords
+        # already hardcoded into this job's own DATABASE_URL/
+        # DATABASE_OWNER_URL above, so CI's behavior is unchanged.
+        env:
+          POSTGRES_OWNER_PASSWORD: supportdesk_owner
+          POSTGRES_APP_PASSWORD: supportdesk_app
         run: psql "postgresql://postgres:postgres@localhost:5432/supportdesk" -f infra/postgres/init.sql
 
       - name: Install uv
@@ -67,36 +94,54 @@ jobs:
       - name: Sync workspace dependencies
         run: uv sync --frozen
 
+      # Wave 3 (W3A-003, fix round 1): every `uv run` step below now
+      # passes `--frozen` too, not just this initial `uv sync`.
+      # `worker/pyproject.toml`'s `[tool.uv.sources]`/`[[tool.uv.index]]`
+      # (the CPU-only PyTorch wheel index) can't be resolved against
+      # `uv.lock` from a runner that can't reach download.pytorch.org --
+      # without `--frozen`, a bare `uv run` re-checks/re-resolves the
+      # lockfile against the workspace's declared sources first and fails
+      # outright, breaking every step below, not just a rebuild.
       - name: ruff (api)
-        run: cd api && uv run ruff check app tests
+        run: cd api && uv run --frozen ruff check app tests
 
       - name: ruff (worker)
-        run: cd worker && uv run ruff check worker
+        run: cd worker && uv run --frozen ruff check worker
 
       - name: mypy (api)
-        run: cd api && uv run mypy app
+        run: cd api && uv run --frozen mypy app
 
       - name: mypy (worker)
-        run: cd worker && uv run mypy worker
+        run: cd worker && uv run --frozen mypy worker
 
       - name: Run migrations
-        run: cd api && uv run alembic upgrade head
+        run: cd api && uv run --frozen alembic upgrade head
 
       - name: pytest
-        run: cd api && uv run pytest -v
+        run: cd api && uv run --frozen pytest -v
+
+      # --- Phase 6: evaluation ---
+      # api/tests/test_eval_smoke.py (the CI smoke subset) already ran as
+      # part of the `pytest -v` step above (it lives under api/tests/,
+      # picked up by the same testpaths); this is eval/agent/'s own unit
+      # test suite (metrics.py / policy_check.py), which lives outside
+      # api/tests/ and so needs its own invocation -- see
+      # eval/agent/README.md "Running the code".
+      - name: eval/agent unit tests (metrics, policy checker)
+        run: cd api && uv run --frozen pytest ../eval/agent/tests -v
 
       - name: openapi.json is up to date
         run: |
           cd api
           cp openapi.json /tmp/openapi.committed.json
-          uv run python scripts/export_openapi.py
+          uv run --frozen python scripts/export_openapi.py
           diff -u /tmp/openapi.committed.json openapi.json || {
             echo "::error::api/openapi.json is stale. Run 'make gen-api' and commit the result."
             exit 1
           }
 
   web:
-    name: web (lint, tsc, build, schema.d.ts freshness)
+    name: web (lint, tsc, test, build, schema.d.ts freshness)
     runs-on: ubuntu-latest
 
     steps:
@@ -121,6 +166,10 @@ jobs:
         working-directory: web
         run: pnpm run typecheck
 
+      - name: Vitest (unit/component/hook tests)
+        working-directory: web
+        run: pnpm run test
+
       - name: build
         working-directory: web
         run: pnpm run build
@@ -134,3 +183,73 @@ jobs:
             echo "::error::web/src/api/schema.d.ts is stale. Run 'make gen-api' and commit the result."
             exit 1
           }
+
+  # --- Phase 3 ---
+
+  widget:
+    name: widget (typecheck, build, 60 KB gzip budget)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: widget
+        run: pnpm install --frozen-lockfile
+
+      - name: typecheck
+        working-directory: widget
+        run: pnpm run typecheck
+
+      - name: build
+        working-directory: widget
+        run: pnpm run build
+
+      - name: enforce 60 KB gzipped budget
+        working-directory: widget
+        run: pnpm run size
+
+  e2e:
+    name: e2e (Playwright smoke + accessibility, against MSW)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Install widget dependencies
+        working-directory: widget
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright's Chromium
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Playwright (smoke + accessibility)
+        working-directory: web
+        run: pnpm run e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: web/playwright-report/
+          retention-days: 7

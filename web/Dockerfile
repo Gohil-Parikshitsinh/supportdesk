@@ -31,6 +31,25 @@ FROM mirror.gcr.io/library/nginx:alpine AS web
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
-HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-    CMD wget -q -O- http://localhost/ || exit 1
+# Phase 7: run as the image's built-in non-root `nginx` user -- its
+# cache/log dirs and pid file are root-owned by default, so re-chown
+# them and pre-create the pid file as that user first -- see
+# docs/DECISIONS.md P7-003.
+RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/conf.d /var/cache/nginx /var/log/nginx \
+    && touch /var/run/nginx.pid && chown nginx:nginx /var/run/nginx.pid
+USER 101
+EXPOSE 8080
+# FIX-005: target 127.0.0.1, not localhost -- nginx.conf binds IPv4 only
+# ("listen 8080;", no "[::]:8080"), and "localhost" can resolve to ::1
+# first depending on the host's Docker network driver, making wget stall
+# past --timeout on some setups even though the app serves fine. See
+# docs/DECISIONS.md FIX-005.
+HEALTHCHECK --interval=10s --timeout=3s --retries=5 --start-period=10s \
+    CMD wget -q --spider http://127.0.0.1:8080/ || exit 1
+
+ARG GIT_SHA=unknown
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="supportdesk-web" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/Gohil-Parikshitsinh/supportdesk"

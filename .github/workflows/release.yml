@@ -1,0 +1,172 @@
+name: Release
+
+# Phase 7 release pipeline: on a `vX.Y.Z` tag, build every production
+# image (root Dockerfile's api/worker targets, web, widget, the Caddy
+# edge image, and the three mock tenant images), push all of them to
+# ghcr.io tagged with both the exact tag and the git SHA, generate an
+# SBOM per image, scan each with Trivy (fails the job on a CRITICAL
+# finding), and publish a GitHub Release with an auto-generated
+# changelog plus every SBOM attached. See docs/DEPLOY.md "Updates /
+# releases" and deploy/deploy.sh, which pulls these tags on the VPS.
+#
+# Never run from this session (deploy prompt's own Tool Guidelines:
+# "Never push images or create releases from this session") -- lint-
+# only (actionlint) in this PR; a maintainer pushing a real `v*` tag is
+# what exercises it for real.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-scan-push:
+    name: Build, scan and push (${{ matrix.image.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - name: api
+            context: .
+            dockerfile: Dockerfile
+            target: api
+            build_args: ""
+          - name: worker
+            context: .
+            dockerfile: Dockerfile
+            target: worker
+            build_args: ""
+          - name: web
+            context: web
+            dockerfile: web/Dockerfile
+            target: web
+            # Empty/relative, not an absolute domain -- web and the API
+            # share one origin behind Caddy, so this one released image
+            # works for any deploy's domain. See docs/DECISIONS.md P7-008.
+            build_args: "VITE_API_BASE_URL="
+          - name: widget
+            context: widget
+            dockerfile: widget/Dockerfile
+            target: widget
+            build_args: ""
+          - name: caddy
+            context: deploy/caddy
+            dockerfile: deploy/caddy/Dockerfile
+            target: ""
+            build_args: ""
+          - name: mock-kapda-co
+            context: mock-tenants
+            dockerfile: mock-tenants/Dockerfile
+            target: ""
+            build_args: "TENANT_DIR=kapda-co"
+          - name: mock-carefirst-clinic
+            context: mock-tenants
+            dockerfile: mock-tenants/Dockerfile
+            target: ""
+            build_args: "TENANT_DIR=carefirst-clinic"
+          - name: mock-quicklend
+            context: mock-tenants
+            dockerfile: mock-tenants/Dockerfile
+            target: ""
+            build_args: "TENANT_DIR=quicklend"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute image metadata
+        id: meta
+        run: |
+          {
+            echo "sha_short=$(git rev-parse --short HEAD)"
+            echo "version=${GITHUB_REF_NAME#v}"
+            echo "repo_lower=${GITHUB_REPOSITORY,,}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ${{ env.REGISTRY }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.image.name }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          target: ${{ matrix.image.target }}
+          push: true
+          build-args: |
+            GIT_SHA=${{ steps.meta.outputs.sha_short }}
+            VERSION=${{ steps.meta.outputs.version }}
+            ${{ matrix.image.build_args }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo_lower }}/${{ matrix.image.name }}:${{ github.ref_name }}
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo_lower }}/${{ matrix.image.name }}:${{ steps.meta.outputs.sha_short }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha_short }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
+
+      - name: Generate SBOM (Syft, SPDX JSON)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo_lower }}/${{ matrix.image.name }}:${{ github.ref_name }}
+          format: spdx-json
+          output-file: sbom-${{ matrix.image.name }}.spdx.json
+
+      - name: Scan with Trivy (fail on CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo_lower }}/${{ matrix.image.name }}:${{ github.ref_name }}
+          severity: CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.image.name }}
+          path: sbom-${{ matrix.image.name }}.spdx.json
+          retention-days: 90
+
+  release:
+    name: Publish GitHub Release (changelog + SBOMs)
+    needs: build-scan-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all SBOM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sbom-*
+          merge-multiple: true
+          path: sboms
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: sboms/*

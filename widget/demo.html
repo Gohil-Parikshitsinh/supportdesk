@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kapda Co. -- Demo storefront with the SupportDesk widget</title>
+    <style>
+      body {
+        font-family: Georgia, 'Times New Roman', serif;
+        margin: 0;
+        background: #fdfaf4;
+        color: #2b2420;
+      }
+      header {
+        background: #2b2420;
+        color: #fdfaf4;
+        padding: 24px 40px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 22px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      nav a {
+        color: #fdfaf4;
+        text-decoration: none;
+        margin-left: 24px;
+        font-size: 13px;
+        letter-spacing: 0.05em;
+      }
+      .hero {
+        padding: 80px 40px;
+        text-align: center;
+      }
+      .hero h2 {
+        font-size: 40px;
+        margin-bottom: 12px;
+      }
+      .hero p {
+        color: #5c5048;
+        max-width: 480px;
+        margin: 0 auto 24px;
+      }
+      .cta {
+        display: inline-block;
+        background: #2b2420;
+        color: #fdfaf4;
+        padding: 12px 28px;
+        text-decoration: none;
+        letter-spacing: 0.05em;
+        font-size: 13px;
+        text-transform: uppercase;
+      }
+      .products {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 24px;
+        padding: 0 40px 80px;
+        max-width: 960px;
+        margin: 0 auto;
+      }
+      .product {
+        background: #fff;
+        border: 1px solid #e8e0d4;
+        padding: 20px;
+        text-align: center;
+      }
+      .product .swatch {
+        height: 160px;
+        background: #e8e0d4;
+        margin-bottom: 12px;
+      }
+      footer {
+        text-align: center;
+        padding: 24px;
+        color: #a39a8d;
+        font-size: 12px;
+      }
+      /* This page intentionally sets aggressive global CSS to prove the
+         widget's Shadow DOM isolates it: without Shadow DOM, this would
+         break the widget's buttons/text entirely. */
+      button, input, textarea {
+        all: unset !important;
+        display: inline !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Kapda Co.</h1>
+      <nav>
+        <a href="#">Shop</a>
+        <a href="#">Returns</a>
+        <a href="#">About</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h2>Clothing that lasts.</h2>
+      <p>
+        Handwoven cottons and honest pricing, shipped across India. This is a demo storefront page --
+        everything above is fake, the chat widget in the corner is real.
+      </p>
+      <a class="cta" href="#">Shop the collection</a>
+    </section>
+
+    <section class="products">
+      <div class="product"><div class="swatch"></div>Handloom Shirt</div>
+      <div class="product"><div class="swatch"></div>Cotton Kurta</div>
+      <div class="product"><div class="swatch"></div>Block-print Dupatta</div>
+    </section>
+
+    <footer>&copy; 2026 Kapda Co. -- demo page for the SupportDesk widget.</footer>
+
+    <!--
+      data-mock="true" runs the widget fully offline against a scripted
+      reply (see widget/src/mockSocket.ts) -- this demo page doesn't need
+      a real backend. A real install would drop data-mock and point
+      data-api-base at the tenant's SupportDesk instance.
+    -->
+    <script src="./dist/widget.js" data-key="sd_pub_demo_kapda_co_0000000000" data-mock="true" data-lang="en"></script>
+  </body>
+</html>

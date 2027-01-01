@@ -5,6 +5,14 @@ services:
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-supportdesk}
+      # Wave 3 (W3A-002): infra/postgres/init.sql now actually reads these
+      # to set supportdesk_owner/supportdesk_app's real Postgres role
+      # passwords (it used to hardcode them regardless of these vars --
+      # see docs/DECISIONS.md's "Open risk" entry and W3A-002). Dev-only
+      # defaults here match .env.example and the app's own DATABASE_URL/
+      # DATABASE_OWNER_URL defaults below.
+      POSTGRES_OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-supportdesk_app}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
@@ -36,9 +44,30 @@ services:
       DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}@postgres:5432/${POSTGRES_DB:-supportdesk}
       REDIS_URL: redis://redis:6379/0
       PLATFORM_ADMIN_TOKEN: ${PLATFORM_ADMIN_TOKEN:-change-me-in-env}
+      SECRETS_KEY: ${SECRETS_KEY:-UM61RW4rj7JYpfvIHWl7XFaRcQBhRDVkufTE6MYbMq8=}
       ENV: development
+      # Phase 1: local-disk document storage + retrieval provider selection.
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
+      # --- Phase 4: agent core ---
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      # --- Phase 5: guardrails and handoff ---
+      # Unset by default -> LangfuseTracer falls back to LogTracer
+      # without failing a request (docs/DECISIONS.md P5-006). Point these
+      # at the optional `langfuse` service above (`docker compose
+      # --profile tracing up`, http://localhost:3300) or Langfuse Cloud
+      # once a real project/key exists.
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://localhost:3300}
     ports:
       - "8000:8000"
+    volumes:
+      # Phase 1: shared with worker so both can read/write uploaded files.
+      - documents_data:/data/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,7 +89,21 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-supportdesk_app}:${POSTGRES_APP_PASSWORD:-supportdesk_app}@postgres:5432/${POSTGRES_DB:-supportdesk}
       DATABASE_OWNER_URL: postgresql+asyncpg://${POSTGRES_OWNER_USER:-supportdesk_owner}:${POSTGRES_OWNER_PASSWORD:-supportdesk_owner}@postgres:5432/${POSTGRES_DB:-supportdesk}
       REDIS_URL: redis://redis:6379/0
+      SECRETS_KEY: ${SECRETS_KEY:-UM61RW4rj7JYpfvIHWl7XFaRcQBhRDVkufTE6MYbMq8=}
       ENV: development
+      # Phase 1: local-disk document storage (parsing/embedding reads
+      # here); heavy ML deps (torch, sentence-transformers) live only in
+      # this image, never api's -- see docs/DECISIONS.md P1-002.
+      STORAGE_DIR: ${STORAGE_DIR:-/data/documents}
+      # Phase 4 fix: D-009 made the worker's real ingestion task honor
+      # this flag too (fakes override when true), but this service never
+      # actually had the env var wired through from .env -- found while
+      # running the full `make up && make seed` end-to-end check for
+      # real (ingestion silently hung retrying huggingface.co). Minimal
+      # fix to the existing Phase 1 wiring, not a new mechanism.
+      RETRIEVAL_FAKE_PROVIDERS: ${RETRIEVAL_FAKE_PROVIDERS:-false}
+    volumes:
+      - documents_data:/data/documents
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,10 +119,116 @@ services:
       args:
         VITE_API_BASE_URL: http://localhost:8000
     ports:
-      - "5173:80"
+      # Phase 7: web/Dockerfile's nginx now runs as the non-root `nginx`
+      # user and listens on 8080, not 80 (privileged ports need root) --
+      # see docs/DECISIONS.md P7-003. Host-side port is unchanged.
+      - "5173:8080"
     depends_on:
       api:
         condition: service_healthy
 
+  # --- Phase 2: mock tenant backend APIs ------------------------------
+  # One standalone FastAPI app per demo tenant (see mock-tenants/), each
+  # its own Dockerfile build (shared mock-tenants/Dockerfile, different
+  # TENANT_DIR build-arg) and its own host port so all three + the core
+  # stack can run side by side without conflicts.
+  kapda-co-mock:
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: kapda-co
+    environment:
+      MOCK_API_TOKEN: ${KAPDA_CO_MOCK_TOKEN:-kapda-dev-token}
+    ports:
+      - "9001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  carefirst-clinic-mock:
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: carefirst-clinic
+    environment:
+      MOCK_API_TOKEN: ${CAREFIRST_CLINIC_MOCK_TOKEN:-carefirst-dev-token}
+    ports:
+      - "9002:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  quicklend-mock:
+    build:
+      context: ./mock-tenants
+      dockerfile: Dockerfile
+      args:
+        TENANT_DIR: quicklend
+    environment:
+      MOCK_API_TOKEN: ${QUICKLEND_MOCK_TOKEN:-quicklend-dev-token}
+    ports:
+      - "9003:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # --- Phase 5: optional self-hosted Langfuse (opt-in, `tracing` profile) --
+  # `docker compose --profile tracing up` brings up a local Langfuse
+  # instance so LangfuseTracer (api/app/tracing/langfuse_tracer.py) has
+  # somewhere real to send traces. Not part of the default `make up`
+  # stack, and not required for it: LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY
+  # are unset by default, so LangfuseTracer falls back to LogTracer
+  # regardless -- see docs/DECISIONS.md P5-006. Langfuse manages its own
+  # Postgres schema/migrations, so it gets its own small Postgres instance
+  # here rather than a second database on the shared `postgres` service
+  # (infra/postgres/init.sql, owned by Phase 0, is never touched by this
+  # phase).
+  langfuse-postgres:
+    image: mirror.gcr.io/library/postgres:16-alpine
+    profiles: ["tracing"]
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  langfuse:
+    image: mirror.gcr.io/langfuse/langfuse:2
+    profiles: ["tracing"]
+    environment:
+      DATABASE_URL: postgresql://langfuse:langfuse@langfuse-postgres:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-change-me-in-env}
+      NEXTAUTH_URL: http://localhost:3300
+      SALT: ${LANGFUSE_SALT:-change-me-in-env}
+      TELEMETRY_ENABLED: "false"
+    ports:
+      # Matches Settings.langfuse_host's default (http://localhost:3300)
+      # so `LLM_PROVIDER` aside, pointing LANGFUSE_PUBLIC_KEY/
+      # LANGFUSE_SECRET_KEY at a real project created here needs no other
+      # env change.
+      - "3300:3000"
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:
+  documents_data:  # Phase 1: uploaded documents (Storage interface, local-disk impl)
+  langfuse_postgres_data:  # Phase 5: optional self-hosted Langfuse (tracing profile)
